@@ -17,12 +17,12 @@ export interface GeminiPoolModelConfig {
   isLite: boolean;
 }
 
-// Option B: Non-Lite models have highest priority; Lite models absorb peak traffic
+// Option B: Flash-Lite models have highest priority for sub-second speed; Non-Lite models act as high-capacity backup
 export const POOL_MODELS: GeminiPoolModelConfig[] = [
-  { name: 'gemini-3.6-flash', maxRpm: 10, priority: 1, isLite: false },
+  { name: 'gemini-flash-lite-latest', maxRpm: 15, priority: 1, isLite: true },
   { name: 'gemini-3-flash-preview', maxRpm: 15, priority: 2, isLite: false },
   { name: 'gemini-3.1-flash-lite', maxRpm: 15, priority: 3, isLite: true },
-  { name: 'gemini-flash-lite-latest', maxRpm: 15, priority: 4, isLite: true },
+  { name: 'gemini-3.6-flash', maxRpm: 10, priority: 4, isLite: false },
 ];
 
 interface ModelHealthState {
@@ -74,7 +74,6 @@ export async function callGeminiWithPool(
     return { ok: false, error: 'GEMINI_API_KEY is not set' };
   }
 
-  const timeoutMs = options.timeoutMs || 8000;
   const triedModels = new Set<string>();
   const maxAttempts = POOL_MODELS.length;
 
@@ -87,7 +86,7 @@ export async function callGeminiWithPool(
     // Option B Candidate selection:
     // 1. Healthy (not in cooldown)
     // 2. Under maxRpm limit
-    // 3. Lower priority number (Non-Lite first)
+    // 3. Lower priority number (Flash-Lite first)
     const chosen = candidates
       .slice()
       .sort((a, b) => {
@@ -103,13 +102,14 @@ export async function callGeminiWithPool(
         const isFullB = usageB >= b.maxRpm ? 1 : 0;
         if (isFullA !== isFullB) return isFullA - isFullB;
 
-        // Non-Lite priority first, then lowest usage
+        // Flash-Lite priority first, then lowest usage
         return a.priority - b.priority || usageA - usageB;
       })[0];
 
     triedModels.add(chosen.name);
     const state = modelStates.get(chosen.name)!;
     state.recentTimestamps.push(now);
+    const timeoutMs = options.timeoutMs || (chosen.isLite ? 10000 : 15000);
 
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${chosen.name}:generateContent?key=${apiKey}`;

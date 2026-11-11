@@ -55,6 +55,11 @@ export async function getCachedCurateResult(
         const rows = await res.json();
         if (rows && rows.length > 0) {
           const cachedRow = rows[0];
+          // 메모리 캐시와 동일하게 24시간이 지난 행은 만료로 간주 (대출 상태가 오래 고정되는 것 방지)
+          const updatedAt = new Date(cachedRow.updated_at).getTime();
+          if (!Number.isFinite(updatedAt) || Date.now() - updatedAt > 24 * 60 * 60 * 1000) {
+            return null;
+          }
           memoryCache.set(cacheKey, {
             query,
             intent,

@@ -380,182 +380,24 @@ export async function getCnuBookDetail(
       });
     }
 
+    // 상세 페이지에서 대상 캠퍼스 소장 행을 찾지 못하면 상태를 단정하지 않는다 (호출 측이 목록 상태를 유지)
     return {
       controlNo,
       isbn,
-      callNumber: callNumber || '005.1 C623',
-      location,
+      callNumber,
+      location: foundCampusMatch ? location : undefined,
       campus,
-      isAvailable,
+      isAvailable: foundCampusMatch ? isAvailable : undefined,
       returnDueDate,
       cnuDetailUrl: detailUrl,
     };
   } catch (err) {
     console.error(`[CNU Library] Failed to fetch book detail for ${controlNo}:`, err);
+    // 조회 실패 시 가짜 청구기호/대출가능 상태를 만들지 않는다
     return {
       controlNo,
-      callNumber: '005.1 C623',
-      location: campus === 'yeosu' ? '여수캠퍼스도서관' : '중앙도서관[정보마루]',
       campus,
-      isAvailable: true,
       cnuDetailUrl: `https://lib.jnu.ac.kr/search/detail/${controlNo}`,
     };
   }
-}
-
-/**
- * Built-in High Quality Fallback Mock Dataset for CNU Students
- */
-export function getMockCnuBooks(query: string): CnuBookSearchResult[] {
-  const isCoding = /코드|코딩|파이썬|자바|바이브|개발|ai|llm|프롬프트/i.test(query);
-  const isTimeOrSelf = /시간|습관|자기|계발|몰입|동기/i.test(query);
-
-  if (isCoding) {
-    return [
-      {
-        controlNo: 'CAT000013580192',
-        title: '비전공자를 위한 이해할 수 있는 IT 지식',
-        author: '최원영 지음',
-        publisher: '티더블유아이그',
-        pubYear: '2023',
-        coverUrl: 'https://image.aladin.co.kr/product/24584/3/cover500/k062631771_1.jpg',
-        statusText: '중앙도서관[본관] 대출가능',
-        isAvailable: true,
-        location: '중앙도서관[본관] 4자료실(4층)',
-        callNumber: '004 최65ㅂ',
-        isbn: '9791197149801',
-        cnuDetailUrl: 'https://lib.jnu.ac.kr/search/detail/CAT000013580192',
-      },
-      {
-        controlNo: 'CAT000013459102',
-        title: '이것이 취업을 위한 코딩 테스트다 with 파이썬',
-        author: '나동빈 지음',
-        publisher: '한빛미디어',
-        pubYear: '2022',
-        coverUrl: 'https://image.aladin.co.kr/product/24788/21/cover500/k842631771_1.jpg',
-        statusText: '중앙도서관[본관] 대출가능',
-        isAvailable: true,
-        location: '중앙도서관[본관] 4자료실(4층)',
-        callNumber: '005.133 나25ㅇ',
-        isbn: '9791162243077',
-        cnuDetailUrl: 'https://lib.jnu.ac.kr/search/detail/CAT000013459102',
-      },
-      {
-        controlNo: 'CAT000013659201',
-        title: 'Do it! 점프 투 파이썬 (전면 개정판)',
-        author: '박응용 지음',
-        publisher: '이지스퍼블리싱',
-        pubYear: '2024',
-        coverUrl: 'https://image.aladin.co.kr/product/31878/14/cover500/k162833448_1.jpg',
-        statusText: '중앙도서관[본관] 대출가능',
-        isAvailable: true,
-        location: '중앙도서관[본관] 4자료실(4층)',
-        callNumber: '005.133 박68ㅈ',
-        isbn: '9791163034735',
-        cnuDetailUrl: 'https://lib.jnu.ac.kr/search/detail/CAT000013659201',
-      },
-      {
-        controlNo: 'CAT000013401923',
-        title: '혼자 공부하는 머신러닝+딥러닝',
-        author: '박해선 지음',
-        publisher: '한빛미디어',
-        pubYear: '2023',
-        coverUrl: 'https://image.aladin.co.kr/product/25841/55/cover500/k722737666_1.jpg',
-        statusText: '중앙도서관[본관] 대출가능',
-        isAvailable: true,
-        location: '중앙도서관[본관] 4자료실(4층)',
-        callNumber: '006.31 박93ㅎ',
-        isbn: '9791162243664',
-        cnuDetailUrl: 'https://lib.jnu.ac.kr/search/detail/CAT000013401923',
-      },
-      {
-        controlNo: 'CAT000013110294',
-        title: '클린 코드 : 애자일 소프트웨어 장인 정신',
-        author: '로버트 C. 마틴 지음 ; 박재호 옮김',
-        publisher: '인사이트',
-        pubYear: '2022',
-        coverUrl: 'https://image.aladin.co.kr/product/3089/22/cover500/8966260959_1.jpg',
-        statusText: '중앙도서관[본관] 대출중 (예약 1명)',
-        isAvailable: false,
-        location: '중앙도서관[본관] 4자료실(4층)',
-        callNumber: '005.1 M382cKㅂ',
-        isbn: '9788966260959',
-        cnuDetailUrl: 'https://lib.jnu.ac.kr/search/detail/CAT000013110294',
-      },
-    ];
-  }
-
-  // Default: Self development / Productivity / General academic
-  return [
-    {
-      controlNo: 'CAT000014109703',
-      title: '아주 작은 습관의 힘 (Atomic Habits)',
-      author: '제임스 클리어 지음 ; 이한이 옮김',
-      publisher: '비즈니스북스',
-      pubYear: '2024',
-      coverUrl: 'https://image.aladin.co.kr/product/18464/27/cover500/k832534033_1.jpg',
-      statusText: '중앙도서관[본관] 대출가능',
-      isAvailable: true,
-      location: '중앙도서관[본관] 3자료실(3층)',
-      callNumber: '199.5 C623aKㅇ',
-      isbn: '9791162540640',
-      cnuDetailUrl: 'https://lib.jnu.ac.kr/search/detail/CAT000014109703',
-    },
-    {
-      controlNo: 'CAT000013982109',
-      title: '도파민네이션 : 쾌락 과잉 시대에서 균형 찾기',
-      author: '애나 렘키 지음 ; 김수민 옮김',
-      publisher: '흐름출판',
-      pubYear: '2023',
-      coverUrl: 'https://image.aladin.co.kr/product/29087/90/cover500/k812836798_1.jpg',
-      statusText: '중앙도서관[본관] 대출중 (반납예정 2026-03-25)',
-      isAvailable: false,
-      location: '중앙도서관[본관] 3자료실(3층)',
-      callNumber: '189.2 L554dKㄱ',
-      isbn: '9788959897087',
-      cnuDetailUrl: 'https://lib.jnu.ac.kr/search/detail/CAT000013982109',
-    },
-    {
-      controlNo: 'CAT000013849102',
-      title: '원씽 (The ONE Thing) : 복잡한 세상을 이기는 단순함의 힘',
-      author: '게리 켈러, 제이 파파산 지음 ; 구세희 옮김',
-      publisher: '비즈니스북스',
-      pubYear: '2023',
-      coverUrl: 'https://image.aladin.co.kr/product/3004/78/cover500/8997575166_2.jpg',
-      statusText: '중앙도서관[본관] 대출가능',
-      isAvailable: true,
-      location: '중앙도서관[본관] 3자료실(3층)',
-      callNumber: '325.21 K29oKㄱ',
-      isbn: '9788997575169',
-      cnuDetailUrl: 'https://lib.jnu.ac.kr/search/detail/CAT000013849102',
-    },
-    {
-      controlNo: 'CAT000014029184',
-      title: '역행자 (확장판) : 돈·시간·운명으로부터 완전한 자유를 얻는 7단계 인생 공략집',
-      author: '자청 지음',
-      publisher: '웅진지식하우스',
-      pubYear: '2023',
-      coverUrl: 'https://image.aladin.co.kr/product/31753/96/cover500/8901272583_1.jpg',
-      statusText: '중앙도서관[본관] 대출가능',
-      isAvailable: true,
-      location: '중앙도서관[본관] 3자료실(3층)',
-      callNumber: '325.21 자82ㅇ',
-      isbn: '9788901272580',
-      cnuDetailUrl: 'https://lib.jnu.ac.kr/search/detail/CAT000014029184',
-    },
-    {
-      controlNo: 'CAT000013502938',
-      title: '몰입 (Flow) : 인생의 단 한 번은 몰입에 미쳐라',
-      author: '황농문 지음',
-      publisher: '알에이치코리아',
-      pubYear: '2022',
-      coverUrl: 'https://image.aladin.co.kr/product/1297/34/cover500/8925545224_1.jpg',
-      statusText: '중앙도서관[본관] 대출중 (예약 2명)',
-      isAvailable: false,
-      location: '중앙도서관[본관] 3자료실(3층)',
-      callNumber: '181.2 황19ㅁ',
-      isbn: '9788925545226',
-      cnuDetailUrl: 'https://lib.jnu.ac.kr/search/detail/CAT000013502938',
-    },
-  ];
 }

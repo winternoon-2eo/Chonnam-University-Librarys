@@ -74,7 +74,7 @@ async function runPrewarm() {
 
   for (const item of TARGET_KEYWORDS) {
     for (const campus of CAMPUSES) {
-      const url = `${BASE_URL}/api/curate?q=${encodeURIComponent(item.q)}&intent=${item.intent}&campus=${campus}`;
+      const url = `${BASE_URL}/api/curate?q=${encodeURIComponent(item.q)}&intent=${item.intent}&campus=${campus}&refresh=true`; // 기존 캐시를 무시하고 매일 새로 계산
       console.log(`\n⏳ Fetching: "${item.q}" (${item.intent}, ${campus})...`);
 
       try {

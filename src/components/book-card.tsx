@@ -62,6 +62,23 @@ export function BookCard({ book, onOpenPushModal }: BookCardProps) {
             </div>
           )}
 
+          {/* Track Badge */}
+          {book.track && (
+            <span
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-bold ${
+                book.track === 'market_best'
+                  ? 'border-amber-500/40 bg-amber-50 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200'
+                  : book.track === 'campus_shelf'
+                  ? 'border-indigo-500/40 bg-indigo-50 text-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-200'
+                  : 'border-teal-500/40 bg-teal-50 text-teal-900 dark:bg-teal-950/60 dark:text-teal-200'
+              }`}
+            >
+              {book.track === 'market_best' && '🏆 시장 베스트'}
+              {book.track === 'campus_shelf' && '🏛️ 서가 명저'}
+              {book.track === 'fresh_trend' && '✨ 2026 최신'}
+            </span>
+          )}
+
           {/* AI Badge */}
           <Badge
             variant="secondary"
@@ -74,10 +91,16 @@ export function BookCard({ book, onOpenPushModal }: BookCardProps) {
 
         {/* Rating and Popularity */}
         <div className="flex flex-wrap items-center gap-2.5 text-xs text-muted-foreground">
-          <div className="flex items-center gap-1 font-semibold text-amber-600 dark:text-amber-400">
-            <Star className="h-3.5 w-3.5 fill-amber-500 text-amber-500" />
-            <span>YES24 {book.rating.toFixed(1)}</span>
-          </div>
+          {book.rating > 0 ? (
+            <div className="flex items-center gap-1 font-semibold text-amber-600 dark:text-amber-400">
+              <Star className="h-3.5 w-3.5 fill-amber-500 text-amber-500" />
+              <span>YES24 {book.rating.toFixed(1)}</span>
+            </div>
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded-md bg-muted/60 px-2 py-0.5 font-medium text-foreground/80">
+              {book.track === 'fresh_trend' ? '✨ 최신 입고' : '🏛️ 학내 소장'}
+            </span>
+          )}
           {book.salesPoint > 0 && (
             <span
               title="판매지수란? 최근 4주간의 판매량과 주문액에 가중치를 부여하여 매일 갱신되는 YES24 공식 판매지수입니다 (1만점+: 분야 베스트셀러, 3만점+: 전국 스테디셀러)."
@@ -126,7 +149,7 @@ export function BookCard({ book, onOpenPushModal }: BookCardProps) {
                   <Bookmark className="h-3.5 w-3.5 text-emerald-600" />
                   <span>청구기호:</span>
                   <span className="rounded bg-background px-2 py-0.5 font-mono text-xs font-bold text-emerald-800 shadow-sm dark:text-emerald-300">
-                    {book.callNumber}
+                    {book.callNumber || '도서관 상세에서 확인'}
                   </span>
                 </div>
 
@@ -148,7 +171,7 @@ export function BookCard({ book, onOpenPushModal }: BookCardProps) {
 
               <div className="mt-2 flex items-center gap-1 text-xs text-muted-foreground">
                 <MapPin className="h-3 w-3 flex-shrink-0 text-muted-foreground/70" />
-                <span>{book.location}</span>
+                <span>{book.location || '소장처 확인 필요'}</span>
                 {book.returnDueDate && (
                   <span className="ml-1 text-amber-700 dark:text-amber-400">
                     ({book.returnDueDate})
@@ -312,14 +335,22 @@ export function BookCard({ book, onOpenPushModal }: BookCardProps) {
               </Button>
             </a>
           ) : (
-            <Button
-              size="sm"
-              onClick={() => onOpenPushModal(book)}
-              className="h-9 rounded-xl bg-amber-600 px-4 font-semibold text-white shadow-sm hover:bg-amber-700 dark:bg-amber-600 dark:hover:bg-amber-500"
+            // 반납 알림(Web Push)은 실제 발송 기능이 구현될 때까지 비활성화합니다.
+            // 대신 도서관 상세 페이지에서 예약·반납 예정일을 직접 확인하도록 안내합니다.
+            <a
+              href={book.links.cnuDetailUrl}
+              target="_blank"
+              rel="noopener noreferrer"
             >
-              <Bell className="mr-1.5 h-3.5 w-3.5" />
-              반납 알림 신청 (무료)
-            </Button>
+              <Button
+                size="sm"
+                className="h-9 rounded-xl bg-amber-600 px-4 font-semibold text-white shadow-sm hover:bg-amber-700 dark:bg-amber-600 dark:hover:bg-amber-500"
+              >
+                <Bell className="mr-1.5 h-3.5 w-3.5" />
+                도서관에서 예약·반납일 확인
+                <ExternalLink className="ml-1.5 h-3 w-3 opacity-70" />
+              </Button>
+            </a>
           )}
 
           {/* Hope purchase request button */}

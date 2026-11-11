@@ -35,37 +35,10 @@ export function PushModal({ book, isOpen, onClose }: PushModalProps) {
         return;
       }
 
-      // Check Service Worker registration
-      let registration: ServiceWorkerRegistration | undefined;
-      if ('serviceWorker' in navigator) {
-        registration = await navigator.serviceWorker.register('/sw.js').catch(() => undefined);
-      }
-
-      // Prepare subscription payload
-      const mockSub = {
-        endpoint: `https://fcm.googleapis.com/fcm/send/vibelib-${Date.now()}`,
-        keys: {
-          p256dh: 'BNcRdreALRF87k5F4qR0...mockKey',
-          auth: 'tBshsd76...',
-        },
-      };
-
-      const res = await fetch('/api/push/subscribe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          isbn: book.isbn,
-          bookTitle: book.title,
-          subscription: mockSub,
-        }),
-      });
-
-      if (res.ok) {
-        setStatus('success');
-      } else {
-        const data = await res.json();
-        throw new Error(data.error || '등록 실패');
-      }
+      // 실제 Web Push 구독(VAPID)과 발송 크론이 구현되기 전까지는 가짜 구독을 등록하지 않습니다.
+      setStatus('error');
+      setErrorMessage('반납 알림 기능은 준비 중입니다. 도서관 상세 페이지에서 예약 및 반납 예정일을 확인해주세요.');
+      return;
     } catch (err: any) {
       console.error('Push error:', err);
       setStatus('error');

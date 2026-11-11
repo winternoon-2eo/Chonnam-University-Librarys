@@ -8,13 +8,15 @@ import {
   CampusType,
 } from '@/lib/cnu-library';
 import { fetchUnifiedBookMetadata, BookstoreMetadata } from '@/lib/bookstore';
-import { enrichBookWithYes24Community } from '@/lib/yes24';
+import { enrichBookWithYes24Community, fetchYes24MarketBooks, Yes24BookInfo } from '@/lib/yes24';
 import {
-  curateTop5Books,
+  curate15ThematicTracks,
   analyzeAndExpandQuery,
   enforceAvailabilityRatio,
   getBookCanonicalKey,
+  generateClarificationMessage,
   RawCandidateBook,
+  ThematicCuratedResult,
 } from '@/lib/ai-curator';
 import { getCachedCurateResult, setCachedCurateResult, recordSearchLog } from '@/lib/supabase';
 
@@ -29,6 +31,8 @@ const inFlightRequests = new Map<string, Promise<NextResponse>>();
 interface HarvestCacheEntry {
   candidates: CnuBookSearchResult[];
   queryAnalysis: any;
+  yes24BulkList: Yes24BookInfo[];
+  callNoControlNos?: string[];
   timestamp: number;
 }
 const harvestCache = new Map<string, HarvestCacheEntry>();
@@ -59,13 +63,28 @@ function releasePipelineSlot(): void {
   }
 }
 
+// 부제·괄호·기호를 뺀 핵심 서명. 서로 다른 책 매칭은 핵심 서명이 "완전히 같을 때"만 인정한다.
+// (부분 포함으로 매칭하면 '한강, 소년이 온다 깊게 읽기' 같은 해설서에 원작의 ISBN·랭킹이 붙는다)
+function coreTitle(title: string): string {
+  return (title || '')
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, '')
+    .split(/[:\-=—/]/)[0]
+    .replace(/[^a-zA-Z0-9가-힣]/g, '')
+    .toLowerCase();
+}
+
+function isSameTitle(a: string, b: string): boolean {
+  const ca = coreTitle(a);
+  return ca.length >= 2 && ca === coreTitle(b);
+}
+
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const query = (searchParams.get('q') || '').trim();
   const intent = (searchParams.get('intent') || 'beginner') as 'beginner' | 'practical';
   const campus = (searchParams.get('campus') || 'gwangju') as CampusType;
   const availableOnly = searchParams.get('availableOnly') === 'true';
-  const forceRefresh = searchParams.get('refresh') === 'true';
+  const forceRefresh = searchParams.get('refresh') === 'true' || searchParams.get('forceRefresh') === 'true';
   const page = Math.max(1, Math.min(4, parseInt(searchParams.get('page') || '1', 10) || 1));
   const excludeIdsRaw = searchParams.get('excludeIds') || '';
   const excludeIds = excludeIdsRaw ? excludeIdsRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
@@ -111,7 +130,7 @@ async function processCurateRequest(
   excludeIds: string[] = []
 ): Promise<NextResponse> {
   try {
-    const pageSize = 5;
+    const pageSize = 15;
     const startIndex = (page - 1) * pageSize;
 
     // 1. Check 2-tier cache (with campus awareness)
@@ -146,6 +165,10 @@ async function processCurateRequest(
                 maxBooks: 20,
               },
             },
+            tracks: {
+              marketBest: filteredBooks.filter((b) => b.track === 'market_best'),
+              freshTrends: filteredBooks.filter((b) => b.track === 'fresh_trend'),
+            },
             books: pageBooks,
           });
         }
@@ -159,41 +182,73 @@ async function processCurateRequest(
       const harvestKey = `${query.toLowerCase()}_${campus}`;
       let cnuCandidates: CnuBookSearchResult[] = [];
       let queryAnalysis: any = null;
+      let yes24BulkList: Yes24BookInfo[] = [];
+      let callNoControlNos = new Set<string>();
 
       const harvestEntry = harvestCache.get(harvestKey);
-      if (harvestEntry && !forceRefresh && Date.now() - harvestEntry.timestamp < 10 * 60 * 1000) {
+      if (
+        harvestEntry &&
+        !forceRefresh &&
+        Date.now() - harvestEntry.timestamp < 10 * 60 * 1000 &&
+        Array.isArray(harvestEntry.candidates) &&
+        harvestEntry.candidates.length > 0
+      ) {
         cnuCandidates = harvestEntry.candidates;
         queryAnalysis = harvestEntry.queryAnalysis;
+        yes24BulkList = harvestEntry.yes24BulkList || [];
+        callNoControlNos = new Set(harvestEntry.callNoControlNos || []);
       } else {
         // AI Query Rewriting & Call Number (DDC/KDC) Classification Expansion
         queryAnalysis = await analyzeAndExpandQuery(query, intent);
 
-        // Hybrid Multi-Angle Harvesting: Keywords + Same-Shelf Call Numbers
-        const kwPromises = queryAnalysis.searchKeywords.map((kw: string) =>
-          searchCnuLibrary(kw, { campus, cpp: 50, pageCount: 2, maxResults: 50 })
+        // Hybrid Multi-Angle Harvesting: Keywords + Same-Shelf Call Numbers + YES24 Bulk Market Search
+        const allKeywords = Array.from(
+          new Set([query, queryAnalysis?.correctedQuery, ...(queryAnalysis?.searchKeywords || [])].filter(Boolean) as string[])
         );
 
-        const callNoPromises = (queryAnalysis.callNumberPrefixes || []).map((prefix: string) =>
+        const kwPromises = allKeywords.map((kw: string) =>
+          searchCnuLibrary(kw, { campus, cpp: 50, pageCount: 1, maxResults: 50 })
+        );
+
+        const callNoPromises = (queryAnalysis?.callNumberPrefixes || []).map((prefix: string) =>
           searchCnuLibraryByCallNo(prefix, { campus, cpp: 50, maxResults: 30 })
         );
 
-        const [kwBatches, callNoBatches] = await Promise.all([
-          Promise.all(kwPromises),
-          Promise.all(callNoPromises),
+        const yes24BulkPromise = fetchYes24MarketBooks(allKeywords, 50, queryAnalysis?.yes24CategoryCode);
+
+        const [kwSettled, callNoSettled, yBulk] = await Promise.all([
+          Promise.allSettled(kwPromises),
+          Promise.allSettled(callNoPromises),
+          yes24BulkPromise.catch(() => [] as Yes24BookInfo[]),
         ]);
+        yes24BulkList = yBulk;
 
         const seenControlNos = new Set<string>();
-        for (const batch of [...kwBatches, ...callNoBatches]) {
-          for (const item of batch) {
-            if (!seenControlNos.has(item.controlNo)) {
-              seenControlNos.add(item.controlNo);
-              cnuCandidates.push(item);
+        for (const res of callNoSettled) {
+          if (res.status === 'fulfilled') {
+            for (const item of res.value) {
+              callNoControlNos.add(item.controlNo);
+              if (!seenControlNos.has(item.controlNo)) {
+                seenControlNos.add(item.controlNo);
+                cnuCandidates.push(item);
+              }
+            }
+          }
+        }
+        for (const res of kwSettled) {
+          if (res.status === 'fulfilled') {
+            for (const item of res.value) {
+              if (!seenControlNos.has(item.controlNo)) {
+                seenControlNos.add(item.controlNo);
+                cnuCandidates.push(item);
+              }
             }
           }
         }
 
+        // Multi-Stage Fallback 1: Raw query search if empty
         if (cnuCandidates.length === 0) {
-          const rawCandidates = await searchCnuLibrary(query, { campus, cpp: 50, pageCount: 1, maxResults: 30 });
+          const rawCandidates = await searchCnuLibrary(query, { campus, cpp: 50, pageCount: 1, maxResults: 30 }).catch(() => []);
           for (const item of rawCandidates) {
             if (!seenControlNos.has(item.controlNo)) {
               seenControlNos.add(item.controlNo);
@@ -202,11 +257,38 @@ async function processCurateRequest(
           }
         }
 
-        harvestCache.set(harvestKey, {
-          candidates: cnuCandidates,
-          queryAnalysis,
-          timestamp: Date.now(),
-        });
+        // Multi-Stage Fallback 2: Market-Led reverse verification from top YES24 titles if still empty
+        if (cnuCandidates.length === 0 && yes24BulkList.length > 0) {
+          const topMarketTitles = yes24BulkList
+            .slice(0, 10)
+            .map((y) => y.title.replace(/\([^)]*\)/g, '').split(/[:\-=—/]/)[0].trim());
+          const marketCheckSettled = await Promise.allSettled(
+            topMarketTitles.map((t) => searchCnuLibrary(t, { campus, cpp: 5, maxResults: 3 }))
+          );
+          for (const res of marketCheckSettled) {
+            if (res.status === 'fulfilled') {
+              for (const item of res.value) {
+                if (!seenControlNos.has(item.controlNo)) {
+                  seenControlNos.add(item.controlNo);
+                  cnuCandidates.push(item);
+                }
+              }
+            }
+          }
+        }
+
+        // ONLY cache when we actually have candidates! NEVER cache empty results!
+        if (cnuCandidates.length > 0) {
+          harvestCache.set(harvestKey, {
+            candidates: cnuCandidates,
+            queryAnalysis,
+            yes24BulkList,
+            callNoControlNos: Array.from(callNoControlNos),
+            timestamp: Date.now(),
+          });
+        } else {
+          harvestCache.delete(harvestKey);
+        }
       }
 
       if (cnuCandidates.length === 0) {
@@ -223,6 +305,10 @@ async function processCurateRequest(
             cached: false,
             total: 0,
             source: 'cnu-library-zero-match',
+            needsClarification: true,
+            clarificationMessage:
+              queryAnalysis?.clarificationMessage ||
+              generateClarificationMessage(query, queryAnalysis?.searchKeywords),
             pagination: {
               page,
               limit: pageSize,
@@ -231,33 +317,19 @@ async function processCurateRequest(
               maxBooks: 20,
             },
           },
+          tracks: { marketBest: [], freshTrends: [] },
           books: [],
         });
       }
 
-      // 3. Smart Screening: Prioritize author matches, keyword title matches, availability, and recency
-      const scoredCandidates = cnuCandidates.map((cand) => {
-        let score = 0;
-        const title = (cand.title || '').toLowerCase();
-        const author = (cand.author || '').toLowerCase();
-        const cleanQ = (queryAnalysis?.correctedQuery || query).toLowerCase();
+      // 3. Filter out non-monograph conference proceedings, periodic journals, symposiums
+      const isJunkOrJournal = (title: string, author: string) => {
+        const text = `${title} ${author}`.toLowerCase();
+        return /학술대회|심포지엄|프로시딩|발표논문집|학회지|사보|동향분석|연구보고서/.test(text);
+      };
 
-        if (author.includes(cleanQ)) score += 100;
-        if (queryAnalysis?.searchKeywords?.some((kw: string) => title.includes(kw.toLowerCase()))) score += 60;
-        if (title.includes(cleanQ)) score += 30;
-        if (cand.isAvailable) score += 20;
-
-        const year = parseInt(cand.pubYear, 10) || 2000;
-        if (year >= 2024) score += 15;
-        else if (year >= 2020) score += 10;
-
-        return { cand, score, year };
-      });
-
-      scoredCandidates.sort((a, b) => b.score - a.score || b.year - a.year);
-
-      // Filter out books already delivered in previous pages (excludeIds and existing cached books)
-      const existingCachedForFilter = (await getCachedCurateResult(query, intent, campus)) || [];
+      // Filter out books already delivered in previous pages (excludeIds and existing cached books when page > 1)
+      const existingCachedForFilter = page > 1 ? ((await getCachedCurateResult(query, intent, campus)) || []) : [];
       const excludeSet = new Set<string>([
         ...excludeIds,
         ...existingCachedForFilter.map((b: any) => b.id),
@@ -266,16 +338,177 @@ async function processCurateRequest(
         existingCachedForFilter.map((b: any) => getBookCanonicalKey(b.title, b.author))
       );
 
-      const availableCandidates = scoredCandidates.filter((s) => {
-        if (excludeSet.has(s.cand.controlNo)) return false;
-        const key = getBookCanonicalKey(s.cand.title, s.cand.author);
-        return !existingCanonicalKeys.has(key);
+      const validCnuList = cnuCandidates.filter((cnu) => {
+        if (excludeSet.has(cnu.controlNo)) return false;
+        const key = getBookCanonicalKey(cnu.title, cnu.author);
+        if (existingCanonicalKeys.has(key)) return false;
+        if (isJunkOrJournal(cnu.title, cnu.author)) return false;
+        return true;
       });
 
-      // Select top 15 candidate books for this page
-      const screenedCnuList = availableCandidates.slice(0, 15).map((s) => s.cand);
+      // 4. 3-Track Thematic Composition (방식 A: 5권 + 5권 + 5권 = 총 15권)
+      const matchedControlNos = new Set<string>();
 
-      if (screenedCnuList.length === 0) {
+      // Track 1: Market-Verified Classics & Bestsellers (YES24 Category/Market Bestsellers verified in CNU)
+      const verifiedMarketHits: RawCandidateBook[] = [];
+      const alreadyCheckedYGoods = new Set<string>();
+
+      // Step 1A: Two-way Cross-reference: Check all books already harvested from CNU against YES24 Bestsellers
+      for (const cnu of validCnuList) {
+        if (!cnu || isJunkOrJournal(cnu.title, cnu.author)) continue;
+        const cCanon = getBookCanonicalKey(cnu.title, cnu.author);
+        const cClean = cnu.title.replace(/\([^)]*\)/g, '').split(/[:\-=—/]/)[0].trim().toLowerCase();
+
+        const matchedY = yes24BulkList.find((y) => {
+          if (cnu.isbn && y.isbn && cnu.isbn.replace(/-/g, '') === y.isbn.replace(/-/g, '')) return true;
+          const yCanon = getBookCanonicalKey(y.title, y.author);
+          if (cCanon === yCanon) return true;
+          if (cClean.length >= 2 && isSameTitle(cnu.title, y.title)) return true;
+          return false;
+        });
+
+        if (matchedY) {
+          if (matchedY.goodsNo) alreadyCheckedYGoods.add(matchedY.goodsNo);
+          const bookstoreInfo: BookstoreMetadata = {
+            isbn: cnu.isbn || matchedY.isbn || '',
+            goodsNo: matchedY.goodsNo,
+            title: cnu.title,
+            author: cnu.author,
+            publisher: cnu.publisher || matchedY.publisher || '',
+            coverUrl: matchedY.coverUrl || cnu.coverUrl,
+            rating: matchedY.rating || 0,
+            salesPoint: matchedY.salesPoint || 0,
+            rankingBadge: matchedY.rankingBadge,
+            toc: matchedY.toc || '',
+            description: matchedY.description || '',
+            source: 'yes24',
+          };
+          verifiedMarketHits.push({ cnu, bookstore: bookstoreInfo, aladin: bookstoreInfo } as RawCandidateBook);
+        }
+      }
+
+      // Step 1B: Reverse Holdings Check: Check top 35 YES24 Bestsellers in CNU Library (parallel)
+      const uncheckedYes24 = yes24BulkList
+        .slice(0, 35)
+        .filter((y) => !y.goodsNo || !alreadyCheckedYGoods.has(y.goodsNo));
+
+      const holdingsCheck = await Promise.all(
+        uncheckedYes24.map(async (y) => {
+          try {
+            const cleanTitle = y.title.replace(/\([^)]*\)/g, '').split(/[:\-=—/]/)[0].trim();
+            const hits = await searchCnuLibrary(cleanTitle, { campus, cpp: 5, maxResults: 3 });
+            const yCanon = getBookCanonicalKey(y.title, y.author);
+            // 제목/저자가 실제로 일치하는 소장본만 인정한다 (첫 번째 검색 결과로 대체하지 않음)
+            if (cleanTitle.length < 2) return null;
+            const hit = hits.find((h) => {
+              const hCanon = getBookCanonicalKey(h.title, h.author);
+              return yCanon === hCanon || isSameTitle(h.title, y.title);
+            }) || null;
+
+            if (hit && !isJunkOrJournal(hit.title, hit.author)) {
+              const bookstoreInfo: BookstoreMetadata = {
+                isbn: y.isbn || hit.isbn || '',
+                goodsNo: y.goodsNo,
+                title: hit.title,
+                author: hit.author,
+                publisher: hit.publisher || y.publisher,
+                coverUrl: y.coverUrl || hit.coverUrl,
+                rating: y.rating || 0,
+                salesPoint: y.salesPoint || 0,
+                rankingBadge: y.rankingBadge,
+                toc: y.toc || '',
+                description: y.description || '',
+                source: 'yes24',
+              };
+              return { cnu: hit, bookstore: bookstoreInfo, aladin: bookstoreInfo } as RawCandidateBook;
+            }
+            return null;
+          } catch {
+            return null;
+          }
+        })
+      );
+
+      for (const h of holdingsCheck) {
+        if (h) verifiedMarketHits.push(h);
+      }
+
+      // Sort verified market hits by salesPoint descending
+      verifiedMarketHits.sort((a, b) => (b.bookstore.salesPoint || 0) - (a.bookstore.salesPoint || 0));
+
+      const track1Candidates: RawCandidateBook[] = [];
+      const track1Keys = new Set<string>();
+
+      for (const item of verifiedMarketHits) {
+        if (matchedControlNos.has(item.cnu.controlNo)) continue;
+        const key = getBookCanonicalKey(item.cnu.title, item.cnu.author);
+        if (track1Keys.has(key)) continue;
+        track1Keys.add(key);
+        matchedControlNos.add(item.cnu.controlNo);
+        track1Candidates.push(item);
+        if (track1Candidates.length >= 14) break;
+      }
+
+      // Track 2: 2026 Fresh Published Books (newest pure monographs)
+      const remainingCnu = validCnuList.filter((cnu) => !matchedControlNos.has(cnu.controlNo));
+      remainingCnu.sort((a, b) => {
+        const yA = parseInt(a.pubYear, 10) || 2000;
+        const yB = parseInt(b.pubYear, 10) || 2000;
+        if (yB !== yA) return yB - yA;
+        return (b.isAvailable ? 1 : 0) - (a.isAvailable ? 1 : 0);
+      });
+
+      const track2CnuList = remainingCnu.slice(0, 8);
+      for (const item of track2CnuList) {
+        matchedControlNos.add(item.controlNo);
+      }
+
+      // Fast parallel enrichment for Track 2 (~0.3s)
+      const enrichedTrack2 = await Promise.all(
+        track2CnuList.map(async (cnuItem) => {
+          try {
+            const bookstoreInfo = await fetchUnifiedBookMetadata(cnuItem.isbn || '', cnuItem.title, false).catch(() => null);
+            const finalBookstore: BookstoreMetadata = bookstoreInfo || {
+              isbn: cnuItem.isbn || '',
+              title: cnuItem.title,
+              author: cnuItem.author,
+              publisher: cnuItem.publisher,
+              coverUrl: cnuItem.coverUrl,
+              rating: 0,
+              salesPoint: 0,
+              toc: '',
+              description: '',
+              source: 'cnu-fallback',
+            };
+
+            // In-Memory matching: If this book is in the Top 40 YES24 bestsellers pool, assign its REAL rating & salesPoint!
+            const matchedYes24 = yes24BulkList.find((y) => {
+              const yCanon = getBookCanonicalKey(y.title, y.author);
+              const cCanon = getBookCanonicalKey(cnuItem.title, cnuItem.author);
+              if (y.isbn && cnuItem.isbn && y.isbn.replace(/-/g, '') === cnuItem.isbn.replace(/-/g, '')) return true;
+              if (yCanon === cCanon) return true;
+              return isSameTitle(y.title, cnuItem.title);
+            });
+            if (matchedYes24) {
+              if (matchedYes24.rating) finalBookstore.rating = matchedYes24.rating;
+              if (matchedYes24.salesPoint) finalBookstore.salesPoint = matchedYes24.salesPoint;
+              if (matchedYes24.rankingBadge) finalBookstore.rankingBadge = matchedYes24.rankingBadge;
+            }
+            return {
+              cnu: cnuItem,
+              bookstore: finalBookstore,
+              aladin: finalBookstore,
+            } as RawCandidateBook;
+          } catch {
+            return null;
+          }
+        })
+      );
+
+      const track2Candidates = enrichedTrack2.filter(Boolean) as RawCandidateBook[];
+      const allCandidates = [...track1Candidates, ...track2Candidates];
+
+      if (allCandidates.length === 0) {
         return NextResponse.json({
           searchMeta: {
             query,
@@ -285,79 +518,39 @@ async function processCurateRequest(
             cached: false,
             total: 0,
             source: 'cnu-exhausted',
+            needsClarification: true,
+            clarificationMessage:
+              queryAnalysis?.clarificationMessage ||
+              generateClarificationMessage(query, queryAnalysis?.searchKeywords),
             pagination: {
-              page,
-              limit: pageSize,
+              page: 1,
+              limit: 15,
               hasMore: false,
               currentCount: 0,
-              maxBooks: 20,
+              maxBooks: 15,
             },
           },
+          tracks: { marketBest: [], freshTrends: [] },
           books: [],
         });
       }
 
-      // 4. Phase 1 Fast Enrichment: YES24 metadata (~1.0s total)
-      const enrichedCandidates: RawCandidateBook[] = [];
-      const BATCH_SIZE = 5;
-      const DELAY_MS = 20;
-
-      for (let i = 0; i < screenedCnuList.length; i += BATCH_SIZE) {
-        const batch = screenedCnuList.slice(i, i + BATCH_SIZE);
-        const batchResults = await Promise.all(
-          batch.map(async (cnuItem) => {
-            try {
-              const bookstoreInfo = await fetchUnifiedBookMetadata(cnuItem.isbn || '', cnuItem.title, false).catch(() => null);
-
-              const finalBookstore = bookstoreInfo || {
-                isbn: cnuItem.isbn || '',
-                title: cnuItem.title,
-                author: cnuItem.author,
-                publisher: cnuItem.publisher,
-                coverUrl: cnuItem.coverUrl,
-                rating: 9.5,
-                salesPoint: 20000,
-                toc: '',
-                description: '',
-                source: 'cnu-fallback' as const,
-              };
-
-              return {
-                cnu: cnuItem,
-                bookstore: finalBookstore,
-                aladin: finalBookstore,
-              } as RawCandidateBook;
-            } catch (err) {
-              console.warn(`[Curate API] Failed enriching book ${cnuItem.controlNo}:`, err);
-              return null;
-            }
-          })
-        );
-
-        for (const res of batchResults) {
-          if (res) enrichedCandidates.push(res);
-        }
-
-        if (i + BATCH_SIZE < screenedCnuList.length) {
-          await new Promise((resolve) => setTimeout(resolve, DELAY_MS));
-        }
-      }
-
-      const rankOffset = (page - 1) * pageSize;
-
-      // 5. Run AI Curation with Availability Ratio Guarantee & rankOffset
-      const top5Books = await curateTop5Books(
+      // 5. Run Thematic AI Curation (10 books for Track 1 + 5 books for Track 2)
+      const thematicResult = await curate15ThematicTracks(
         queryAnalysis?.correctedQuery || query,
         intent,
-        enrichedCandidates,
-        rankOffset
+        {
+          marketBest: track1Candidates,
+          freshTrends: track2Candidates,
+        },
+        queryAnalysis
       );
 
-      // 6. Phase 2 Targeted Deep Enrichment: Parallelize detail & official ranking/reviews for Top 5 ONLY (~0.8s)
-      const finalizedTop5 = await Promise.all(
-        top5Books.map(async (book) => {
+      // 6. Phase 2 Targeted Deep Enrichment: Parallelize detail & official ranking/reviews for all 15 books
+      const finalizedAll15 = await Promise.all(
+        thematicResult.allBooks.map(async (book) => {
           try {
-            const matchingCand = enrichedCandidates.find((c) => c.cnu.controlNo === book.id);
+            const matchingCand = allCandidates.find((c) => c.cnu.controlNo === book.id);
             const bookstore = matchingCand?.bookstore || matchingCand?.aladin;
             const goodsNo = (bookstore as BookstoreMetadata)?.goodsNo;
 
@@ -390,19 +583,33 @@ async function processCurateRequest(
         })
       );
 
-      const guaranteedBooks = enforceAvailabilityRatio(finalizedTop5, enrichedCandidates, rankOffset);
+      // Enforce availability ratio per track (>= 6 available for 10-book Track 1, >= 3 available for 5-book Track 2)
+      const marketBestRaw = finalizedAll15.filter((b) => b.track === 'market_best');
+      const freshTrendsRaw = finalizedAll15.filter((b) => b.track === 'fresh_trend');
 
-      // 7. Store in 2-tier cache (merging with existing cache)
-      const existingCached = (await getCachedCurateResult(query, intent, campus)) || [];
-      const existingIdSet = new Set<string>(existingCached.map((b: any) => b.id));
-      const mergedForCache = [...existingCached];
-      for (const b of guaranteedBooks) {
-        if (!existingIdSet.has(b.id)) {
-          existingIdSet.add(b.id);
-          mergedForCache.push(b);
-        }
+      const marketBest = enforceAvailabilityRatio(marketBestRaw, track1Candidates, 0, 10).map((b, i) => ({
+        ...b,
+        track: 'market_best' as const,
+        trackName: `시장 검증 베스트 (${marketBestRaw.length}선)`,
+        trackRank: i + 1,
+        rank: i + 1,
+      }));
+
+      const freshTrends = enforceAvailabilityRatio(freshTrendsRaw, track2Candidates, marketBest.length, 5).map((b, i) => ({
+        ...b,
+        track: 'fresh_trend' as const,
+        trackName: `2026 최신 책들 (${freshTrendsRaw.length}선)`,
+        trackRank: i + 1,
+        rank: marketBest.length + i + 1,
+      }));
+
+      const guaranteedBooks = [...marketBest, ...freshTrends];
+
+      // 7. Store in 2-tier cache (AI 폴백 결과는 캐시하지 않아 다음 요청에서 실제 AI 분석을 재시도)
+      const hasFallback = guaranteedBooks.some((b) => b.aiCuration?.isFallback);
+      if (!hasFallback) {
+        await setCachedCurateResult(query, intent, guaranteedBooks, campus);
       }
-      await setCachedCurateResult(query, intent, mergedForCache, campus);
 
       let resultBooks = guaranteedBooks;
       if (availableOnly) {
@@ -410,8 +617,6 @@ async function processCurateRequest(
       }
 
       recordSearchLog(query, intent, campus, resultBooks).catch(() => {});
-
-      const hasMore = page < 4 && availableCandidates.length > screenedCnuList.length && mergedForCache.length < 20;
 
       return NextResponse.json({
         searchMeta: {
@@ -421,21 +626,30 @@ async function processCurateRequest(
           searchKeywords: queryAnalysis?.searchKeywords,
           callNumberPrefixes: queryAnalysis?.callNumberPrefixes,
           queryExplanation: queryAnalysis?.explanation,
+          needsClarification: resultBooks.length === 0,
+          clarificationMessage:
+            resultBooks.length === 0
+              ? generateClarificationMessage(query, queryAnalysis?.searchKeywords)
+              : undefined,
           intent,
           campus,
           totalHarvested: cnuCandidates.length,
-          screenedCount: enrichedCandidates.length,
+          screenedCount: allCandidates.length,
           cached: false,
           total: resultBooks.length,
-          source: 'live-curation',
+          source: 'thematic-15-curation',
           pagination: {
-            page,
-            limit: pageSize,
-            hasMore,
+            page: 1,
+            limit: 15,
+            hasMore: false,
             currentCount: resultBooks.length,
-            totalAccumulated: mergedForCache.length,
-            maxBooks: 20,
+            totalAccumulated: resultBooks.length,
+            maxBooks: 15,
           },
+        },
+        tracks: {
+          marketBest,
+          freshTrends,
         },
         books: resultBooks,
       });

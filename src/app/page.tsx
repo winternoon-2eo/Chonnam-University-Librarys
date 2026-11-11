@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { SearchHero } from '@/components/search-hero';
 import { BookCard } from '@/components/book-card';
 import { PushModal } from '@/components/push-modal';
@@ -12,12 +12,17 @@ import { Sparkles, Library, AlertCircle, RefreshCw, Loader2 } from 'lucide-react
 import { Button } from '@/components/ui/button';
 
 export default function HomePage() {
-  const [searchQuery, setSearchQuery] = useState('자기계발');
+  const [searchQuery, setSearchQuery] = useState('');
   const [intent, setIntent] = useState<'beginner' | 'practical'>('beginner');
   const [campus, setCampus] = useState<CampusType>('gwangju');
   const [availableOnly, setAvailableOnly] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [books, setBooks] = useState<CuratedBookItem[]>([]);
+  const [tracks, setTracks] = useState<{
+    marketBest: CuratedBookItem[];
+    freshTrends: CuratedBookItem[];
+  } | null>(null);
+  const [selectedTrackTab, setSelectedTrackTab] = useState<'all' | 'market_best' | 'fresh_trend'>('all');
   const [currentPage, setCurrentPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
@@ -36,6 +41,8 @@ export default function HomePage() {
     searchKeywords?: string[];
     callNumberPrefixes?: string[];
     queryExplanation?: string;
+    needsClarification?: boolean;
+    clarificationMessage?: string;
     pagination?: {
       page: number;
       limit: number;
@@ -54,6 +61,7 @@ export default function HomePage() {
   useEffect(() => {
     let t1: NodeJS.Timeout;
     let t2: NodeJS.Timeout;
+    let t3: NodeJS.Timeout;
     if (isLoading) {
       setLoadingStage('전남대 도서관 서가 및 청구기호 탐색 중...');
       t1 = setTimeout(() => {
@@ -62,10 +70,14 @@ export default function HomePage() {
       t2 = setTimeout(() => {
         setLoadingStage('현재 이용량이 많아 AI 큐레이터가 순차 정밀 분석 중입니다 (잠시만 기다려주세요)...');
       }, 5200);
+      t3 = setTimeout(() => {
+        setLoadingStage('거의 다 완료되었습니다! 최적의 도서 큐레이션 결과를 곧 보여드리겠습니다...');
+      }, 10200);
     }
     return () => {
       clearTimeout(t1);
       clearTimeout(t2);
+      clearTimeout(t3);
     };
   }, [isLoading]);
 
@@ -119,6 +131,8 @@ export default function HomePage() {
 
       const initialBooks: CuratedBookItem[] = data.books || [];
       setBooks(initialBooks);
+      setTracks(data.tracks || null);
+      setSelectedTrackTab('all');
       setSearchMeta(data.searchMeta || null);
       setHasMore(Boolean(data.searchMeta?.pagination?.hasMore));
 
@@ -128,7 +142,12 @@ export default function HomePage() {
       }
     } catch (err: any) {
       console.error('Search error:', err);
-      setErrorMessage(err.message || '네트워크 연결을 확인해주세요.');
+      const isFailedToFetch = err?.message?.includes('Failed to fetch') || err?.message?.includes('NetworkError');
+      setErrorMessage(
+        isFailedToFetch
+          ? '도서관 서버와의 일시적 연결 지연이 발생했습니다. [다시 시도] 버튼을 누르시면 즉시 연결됩니다.'
+          : (err.message || '네트워크 연결을 확인해주세요.')
+      );
     } finally {
       setIsLoading(false);
     }
@@ -175,26 +194,25 @@ export default function HomePage() {
     }
   };
 
-  // Initial load with default topic
-  useEffect(() => {
-    performSearch('자기계발', 'beginner', 'gwangju');
-  }, []);
-
-  // When intent changes, trigger re-search if query exists
+  // When intent changes, trigger re-search only if query exists
   const handleIntentChange = (newIntent: 'beginner' | 'practical') => {
     setIntent(newIntent);
-    performSearch(searchQuery, newIntent, campus);
+    if (searchQuery.trim()) {
+      performSearch(searchQuery, newIntent, campus);
+    }
   };
 
-  // When campus changes, trigger re-search
+  // When campus changes, trigger re-search only if query exists
   const handleCampusChange = (newCampus: CampusType) => {
     setCampus(newCampus);
-    performSearch(searchQuery, intent, newCampus);
+    if (searchQuery.trim()) {
+      performSearch(searchQuery, intent, newCampus);
+    }
   };
 
-  // When availableOnly toggle changes, re-fetch
+  // When availableOnly toggle changes, re-fetch only if a search was already performed
   useEffect(() => {
-    if (searchMeta) {
+    if (searchMeta && searchQuery.trim()) {
       performSearch(searchQuery, intent, campus);
     }
   }, [availableOnly]);
@@ -203,6 +221,29 @@ export default function HomePage() {
     setSelectedBookForPush(book);
     setIsPushModalOpen(true);
   };
+
+  const displayedBooks = useMemo(() => {
+    if (selectedTrackTab === 'all') return books;
+    if (selectedTrackTab === 'market_best') {
+      return (tracks?.marketBest && tracks.marketBest.length > 0)
+        ? tracks.marketBest
+        : books.filter((b) => b.track === 'market_best');
+    }
+    if (selectedTrackTab === 'fresh_trend') {
+      return (tracks?.freshTrends && tracks.freshTrends.length > 0)
+        ? tracks.freshTrends
+        : books.filter((b) => b.track === 'fresh_trend');
+    }
+    return books;
+  }, [books, tracks, selectedTrackTab]);
+
+  const marketCount = useMemo(() => {
+    return tracks?.marketBest?.length ?? books.filter((b) => b.track === 'market_best').length;
+  }, [tracks, books]);
+
+  const trendCount = useMemo(() => {
+    return tracks?.freshTrends?.length ?? books.filter((b) => b.track === 'fresh_trend').length;
+  }, [tracks, books]);
 
   return (
     <div className="container mx-auto max-w-5xl px-4 sm:px-6">
@@ -223,7 +264,7 @@ export default function HomePage() {
       {/* Main Results Container */}
       <div className="mt-8">
         {/* Results Header Meta */}
-        {searchMeta && !isLoading && (
+        {searchMeta && !isLoading && !errorMessage && (
           <div className="mb-6 flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm font-bold text-foreground sm:text-base">
@@ -256,12 +297,13 @@ export default function HomePage() {
         )}
 
         {/* Smart Query Explanation Banner */}
-        {searchMeta?.queryExplanation && !isLoading && (
+        {searchMeta?.queryExplanation && !isLoading && !errorMessage && (
           <div className="mb-6 flex items-center gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-50/80 px-4 py-3 text-xs text-emerald-900 shadow-sm dark:bg-emerald-950/40 dark:text-emerald-200">
             <Sparkles className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
             <span className="font-medium">{searchMeta.queryExplanation}</span>
           </div>
         )}
+
 
         {/* Loading Skeletons */}
         {isLoading && (
@@ -313,35 +355,178 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* Empty State */}
-        {!isLoading && !errorMessage && books.length === 0 && (
-          <div className="my-12 rounded-2xl border border-dashed border-border/80 p-8 text-center">
-            <Library className="mx-auto h-10 w-10 text-muted-foreground/60" />
+        {/* Initial Idle Landing Guide (Before any search is performed) */}
+        {!isLoading && !errorMessage && !searchMeta && books.length === 0 && (
+          <div className="my-10 rounded-2xl border border-dashed border-emerald-600/20 bg-emerald-50/20 p-8 text-center dark:bg-emerald-950/10">
+            <Library className="mx-auto h-10 w-10 text-emerald-600/70" />
             <h3 className="mt-3 text-base font-semibold text-foreground">
-              검색된 도서가 없습니다
+              원하는 키워드를 입력하여 검색을 시작하세요
             </h3>
-            <p className="mt-1 text-xs text-muted-foreground">
-              다른 검색어를 입력하시거나, 대출 가능 필터를 해제해보세요.
+            <p className="mt-1.5 text-xs text-muted-foreground max-w-md mx-auto leading-relaxed">
+              학습 목적과 관심 분야를 입력하시면, 전남대학교 도서관 소장 서가와 시장 베스트셀러를 실시간 결합하여 맞춤 큐레이션을 제공합니다.
             </p>
           </div>
         )}
 
-        {/* Book List */}
-        {!isLoading && books.length > 0 && (
-          <div className="space-y-6">
-            {books.map((book, index) => (
-              <React.Fragment key={book.id || index}>
-                <BookCard
-                  book={book}
-                  onOpenPushModal={handleOpenPushModal}
-                />
+        {/* Empty State (After search was executed but 0 books found) */}
+        {!isLoading && !errorMessage && searchMeta && books.length === 0 && (
+          <div className="my-12 rounded-2xl border border-dashed border-border/80 p-8 text-center">
+            <Library className="mx-auto h-10 w-10 text-muted-foreground/60" />
+            <h3 className="mt-3 text-base font-semibold text-foreground">
+              {searchMeta?.needsClarification ? '검색어 구체화 필요' : '검색된 도서가 없습니다'}
+            </h3>
+            <p className="mt-2 text-xs text-muted-foreground max-w-md mx-auto leading-relaxed">
+              {searchMeta?.clarificationMessage ||
+                '다른 검색어를 입력하시거나, 대출 가능 필터를 해제해보세요.'}
+            </p>
+          </div>
+        )}
 
-                {/* Insert gentle ad/affiliate banner after book #3 */}
-                {index === 2 && (
-                  <AdBanner slotId="mid-feed" className="my-4" />
+        {/* 3-Track Thematic Filter Tabs (방식 A: 5선 x 3테마) */}
+        {!isLoading && books.length > 0 && (
+          <div className="mb-6 space-y-3">
+            <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-border/80 bg-muted/30 p-1.5 backdrop-blur-sm sm:inline-flex">
+              <button
+                type="button"
+                onClick={() => setSelectedTrackTab('all')}
+                className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition-all sm:text-sm ${
+                  selectedTrackTab === 'all'
+                    ? 'bg-background text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <span>전체 도서</span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                    selectedTrackTab === 'all' ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground'
+                  }`}
+                >
+                  {books.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSelectedTrackTab('market_best')}
+                className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition-all sm:text-sm ${
+                  selectedTrackTab === 'market_best'
+                    ? 'bg-background text-amber-800 shadow-sm dark:text-amber-300'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <span>🏆 시장 검증 베스트 ({marketCount})</span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                    selectedTrackTab === 'market_best'
+                      ? 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300'
+                      : 'bg-muted text-muted-foreground'
+                  }`}
+                >
+                  {marketCount}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSelectedTrackTab('fresh_trend')}
+                className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition-all sm:text-sm ${
+                  selectedTrackTab === 'fresh_trend'
+                    ? 'bg-background text-teal-800 shadow-sm dark:text-teal-300'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <span>✨ 2026 최신 책들 ({trendCount})</span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                    selectedTrackTab === 'fresh_trend'
+                      ? 'bg-teal-100 text-teal-900 dark:bg-teal-950 dark:text-teal-300'
+                      : 'bg-muted text-muted-foreground'
+                  }`}
+                >
+                  {trendCount}
+                </span>
+              </button>
+            </div>
+
+            {/* Track Explanation Banner */}
+            {selectedTrackTab !== 'all' && (
+              <div className="rounded-xl border border-border/70 bg-card/70 p-3.5 text-xs text-muted-foreground shadow-2xs">
+                {selectedTrackTab === 'market_best' && (
+                  <p>
+                    <strong className="text-amber-800 dark:text-amber-400">🏆 시장 검증 베스트셀러 10선:</strong> YES24 공식 분야 베스트셀러 및 누적 판매지수 10,000점 이상의 전국적 스테디셀러 중, <strong className="text-foreground">전남대학교 도서관에 실제로 소장</strong>되어 즉시 열람 및 대출 가능한 명저 10선입니다.
+                  </p>
                 )}
-              </React.Fragment>
-            ))}
+                {selectedTrackTab === 'fresh_trend' && (
+                  <p>
+                    <strong className="text-teal-800 dark:text-teal-400">✨ 2026 최신 책들 5선:</strong> 가장 최근(2025~2026) 전남대학교 도서관에 입고된 순수 단행본 중 최신 발행 신간 도서 5선입니다.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Book List */}
+        {!isLoading && displayedBooks.length > 0 && (
+          <div className="space-y-6">
+            {displayedBooks.map((book, index) => {
+              const isFirstOfMarket =
+                selectedTrackTab === 'all' &&
+                book.track === 'market_best' &&
+                (index === 0 || displayedBooks[index - 1]?.track !== 'market_best');
+              const isFirstOfTrend =
+                selectedTrackTab === 'all' &&
+                book.track === 'fresh_trend' &&
+                (index === 0 || displayedBooks[index - 1]?.track !== 'fresh_trend');
+
+              return (
+                <React.Fragment key={book.id || index}>
+                  {/* Track 1 Section Header */}
+                  {isFirstOfMarket && (
+                    <div className="flex items-center gap-3 pt-2 pb-1">
+                      <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-100 text-base font-bold text-amber-900 shadow-2xs dark:bg-amber-950/80 dark:text-amber-200">
+                        🏆
+                      </div>
+                      <div>
+                        <h3 className="text-base font-bold tracking-tight text-foreground sm:text-lg">
+                          Track 1: 시장 검증 베스트셀러 10선
+                        </h3>
+                        <p className="text-xs text-muted-foreground">
+                          YES24 공식 분야 베스트셀러 & 누적 판매지수 10,000+ 검증 명저 (전남대 소장 실시간 확인)
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Track 2 Section Header */}
+                  {isFirstOfTrend && (
+                    <div className="flex items-center gap-3 pt-6 pb-1 border-t border-border/60">
+                      <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-100 text-base font-bold text-teal-900 shadow-2xs dark:bg-teal-950/80 dark:text-teal-200">
+                        ✨
+                      </div>
+                      <div>
+                        <h3 className="text-base font-bold tracking-tight text-foreground sm:text-lg">
+                          Track 2: 2026 최신 책들 5선
+                        </h3>
+                        <p className="text-xs text-muted-foreground">
+                          전남대학교 도서관에 최근 입고된(2025~2026) 최신 발행 단행본 신간
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  <BookCard
+                    book={book}
+                    onOpenPushModal={handleOpenPushModal}
+                  />
+
+                  {/* Insert gentle ad/affiliate banner after book #3 */}
+                  {index === 2 && (
+                    <AdBanner slotId="mid-feed" className="my-4" />
+                  )}
+                </React.Fragment>
+              );
+            })}
 
             {/* Load More Button or Completion Banner */}
             <div className="pt-6 pb-12 flex flex-col items-center justify-center">
@@ -372,7 +557,13 @@ export default function HomePage() {
                 </div>
               ) : (
                 <div className="w-full rounded-2xl border border-emerald-500/20 bg-emerald-50/40 p-4 text-center text-xs font-medium text-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300">
-                  🎉 전남대학교 도서관 소장 도서 중 엄선된 추천 도서 {books.length}권을 모두 확인하셨습니다.
+                  {selectedTrackTab === 'all'
+                    ? `🎉 전남대학교 도서관 소장 도서 중 엄선된 추천 도서 ${books.length}권을 모두 확인하셨습니다.`
+                    : `🎉 ${
+                        selectedTrackTab === 'market_best'
+                          ? '시장 검증 베스트셀러 10선'
+                          : '2026 최신 책들 5선'
+                      } ${displayedBooks.length}권을 모두 확인하셨습니다. (상단 탭에서 '전체 15선'이나 다른 테마를 선택해보세요)`}
                 </div>
               )}
 
