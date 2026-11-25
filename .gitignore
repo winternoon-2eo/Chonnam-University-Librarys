@@ -30,6 +30,9 @@ yarn-error.log*
 *.pem
 Thumbs.db
 
+# 의미 검색 모델 캐시 (처음 실행 시 자동 다운로드)
+/.cache/
+
 # Gemini & Agent temp
 .system_generated/
 scratch/

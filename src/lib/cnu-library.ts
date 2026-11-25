@@ -257,6 +257,51 @@ export async function searchCnuLibrary(
 }
 
 /**
+ * ISBN으로 소장 여부 확인 (전방일치 검색, 전자자료 제외). 결과가 있으면 소장.
+ */
+export async function searchCnuByIsbn(
+  isbn: string,
+  campus: CampusType = 'gwangju'
+): Promise<CnuBookSearchResult[]> {
+  const clean = (isbn || '').replace(/[^0-9X]/gi, '');
+  if (clean.length < 10) return [];
+  try {
+    const campusParam = campus === 'yeosu' ? '&bk_2=jttjvyjttj' : '';
+    const url = `https://lib.jnu.ac.kr/search/tot/result?pn=1&st=FRNT&si=6&q=${clean}&bk_0=jttjmjttj&cpp=5${campusParam}`;
+    const res = await fetchWithRetry(url, 2);
+    if (res.status !== 200) return [];
+    return parseSearchResultHtml(res.data, campus).filter((b) => !b.title.includes('[전자자료]'));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * MARC에서 ISBN(020)과 내용주기 목차(505)만 가져오기
+ */
+export async function getCnuMarcInfo(controlNo: string): Promise<{ isbn: string; toc: string }> {
+  try {
+    const cleanId = controlNo.replace(/^CATTOT/, 'CAT');
+    const res = await fetchWithRetry(`https://lib.jnu.ac.kr/search/media/ajax/marc/${cleanId}`, 2);
+    if (res.status !== 200 || !res.data) return { isbn: '', toc: '' };
+    const arr = JSON.parse(res.data);
+    if (!Array.isArray(arr)) return { isbn: '', toc: '' };
+    const $m = cheerio.load(`<table>${arr.map((d: any) => d.data || '').join('')}</table>`);
+    let isbn = '';
+    const toc: string[] = [];
+    $m('tr').each((_, tr) => {
+      const tag = $m(tr).find('th').text().trim();
+      const val = $m(tr).find('td').last().text().replace(/\s+/g, ' ').trim();
+      if (tag === '020' && !isbn) isbn = val.match(/97[89]\d{10}/)?.[0] || '';
+      if (tag === '505') toc.push(val);
+    });
+    return { isbn, toc: toc.join(' ') };
+  } catch {
+    return { isbn: '', toc: '' };
+  }
+}
+
+/**
  * Search CNU Library by DDC/KDC call number prefix (same shelf discovery)
  */
 export async function searchCnuLibraryByCallNo(

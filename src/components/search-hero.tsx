@@ -11,8 +11,9 @@ import { CampusType } from '@/lib/cnu-library';
 interface SearchHeroProps {
   searchQuery: string;
   setSearchQuery: (q: string) => void;
-  intent: 'beginner' | 'practical';
-  setIntent: (i: 'beginner' | 'practical') => void;
+  /** 입문/실무 토글은 제외 결정(2026-11) — 넘기지 않으면 숨김 */
+  intent?: 'beginner' | 'practical';
+  setIntent?: (i: 'beginner' | 'practical') => void;
   campus: CampusType;
   setCampus: (c: CampusType) => void;
   availableOnly: boolean;
@@ -22,14 +23,12 @@ interface SearchHeroProps {
 }
 
 const PRESET_KEYWORDS = [
-  '글쓰기',
-  '바이브코딩',
-  '파이썬',
-  '자기계발',
-  '시간관리',
-  '마케팅',
-  '인공지능',
-  '클린코드',
+  '발표할 때 떨리지 않는 법',
+  '처음 자취하는데 간단한 요리',
+  '기분 상하지 않게 거절하는 법',
+  '대학생 재테크 입문',
+  '리포트를 논리적으로 쓰는 법',
+  '코딩 몰라도 AI로 앱 만들기',
 ];
 
 export function SearchHero({
@@ -69,15 +68,15 @@ export function SearchHero({
 
         {/* Main Headline */}
         <h1 className="mt-4 text-3xl font-extrabold tracking-tight text-foreground sm:text-4xl lg:text-5xl">
-          책 고르는 시간 90% 단축, <br />
+          지금 고민을 문장으로 쓰면, <br />
           <span className="bg-gradient-to-r from-emerald-700 via-emerald-600 to-teal-600 bg-clip-text text-transparent dark:from-emerald-400 dark:via-emerald-300 dark:to-teal-300">
-            딱 맞는 골든 5권
+            빌릴 수 있는 책
           </span>
-          만 추천합니다
+          을 찾아드립니다
         </h1>
 
         <p className="mt-3 text-sm text-muted-foreground sm:text-base">
-          교보·Yes24를 전전할 필요 없이, 수백 권의 <strong>목차(TOC)</strong>와 <strong>독자 평점</strong>을 AI가 심층 분석하여 내 목적에 적합한 책과 서가 청구기호를 즉시 안내합니다.
+          전남대 도서관 소장 도서 중에서 <strong>목차(TOC)</strong>가 내 고민을 실제로 다루는 책을 골라, 이유와 청구기호까지 함께 안내합니다.
         </p>
 
         {/* Campus Selector Toggle */}
@@ -130,7 +129,7 @@ export function SearchHero({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="배우고 싶은 분야나 키워드를 입력하세요 (예: 자기계발, 바이브코딩, 시간관리)"
+              placeholder="고민을 문장으로 적어보세요 (예: 윗사람에게 지켜야 할 기본 예의를 알고 싶어)"
               className="h-14 rounded-2xl border-emerald-600/30 bg-background pl-12 pr-28 text-base shadow-inner focus-visible:border-emerald-600 focus-visible:ring-emerald-600/20 dark:border-emerald-700/50"
             />
             <div className="absolute right-2">
@@ -142,10 +141,10 @@ export function SearchHero({
                 {isLoading ? (
                   <span className="flex items-center gap-1.5">
                     <span className="h-3 w-3 animate-spin rounded-full border-2 border-white border-t-transparent" />
-                    큐레이션 중
+                    찾는 중
                   </span>
                 ) : (
-                  '분석 추천'
+                  '책 찾기'
                 )}
               </Button>
             </div>
@@ -154,7 +153,8 @@ export function SearchHero({
 
         {/* Intent Selector & Filters */}
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/60 p-3 backdrop-blur-sm">
-          {/* Pre-search Intent Segmented Toggle */}
+          {/* Pre-search Intent Segmented Toggle (setIntent를 넘길 때만 표시) */}
+          {setIntent && (
           <div className="flex items-center gap-1 text-xs sm:text-sm">
             <span className="mr-1.5 font-medium text-muted-foreground">학습 목적:</span>
             <button
@@ -182,6 +182,7 @@ export function SearchHero({
               <span>⚡ 실습/실무 (심화 예제)</span>
             </button>
           </div>
+          )}
 
           {/* Availability Toggle */}
           <label className="flex cursor-pointer select-none items-center gap-2 text-xs font-medium text-muted-foreground hover:text-foreground">
@@ -200,7 +201,7 @@ export function SearchHero({
 
         {/* Popular Keywords Chips */}
         <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5 text-xs text-muted-foreground">
-          <span className="font-medium text-foreground/80">추천 키워드:</span>
+          <span className="font-medium text-foreground/80">이렇게 찾아보세요:</span>
           {PRESET_KEYWORDS.map((kw) => (
             <button
               key={kw}
@@ -208,7 +209,7 @@ export function SearchHero({
               onClick={() => handleChipClick(kw)}
               className="rounded-full border border-border/60 bg-muted/40 px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-emerald-600 hover:bg-emerald-50 hover:text-emerald-800 dark:hover:border-emerald-600 dark:hover:bg-emerald-950/60 dark:hover:text-emerald-300"
             >
-              #{kw}
+              {kw}
             </button>
           ))}
         </div>

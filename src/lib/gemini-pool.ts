@@ -18,11 +18,12 @@ export interface GeminiPoolModelConfig {
 }
 
 // Option B: Flash-Lite models have highest priority for sub-second speed; Non-Lite models act as high-capacity backup
+// 2026-11 실측: 3.1-flash-lite가 가장 빠름(약 0.7초), 3-flash-preview는 무료 할당량이 가장 먼저 소진됨
 export const POOL_MODELS: GeminiPoolModelConfig[] = [
-  { name: 'gemini-flash-lite-latest', maxRpm: 15, priority: 1, isLite: true },
-  { name: 'gemini-3-flash-preview', maxRpm: 15, priority: 2, isLite: false },
-  { name: 'gemini-3.1-flash-lite', maxRpm: 15, priority: 3, isLite: true },
-  { name: 'gemini-3.6-flash', maxRpm: 10, priority: 4, isLite: false },
+  { name: 'gemini-3.1-flash-lite', maxRpm: 15, priority: 1, isLite: true },
+  { name: 'gemini-flash-lite-latest', maxRpm: 15, priority: 2, isLite: true },
+  { name: 'gemini-3.6-flash', maxRpm: 10, priority: 3, isLite: false },
+  { name: 'gemini-3-flash-preview', maxRpm: 15, priority: 4, isLite: false },
 ];
 
 interface ModelHealthState {
@@ -66,6 +67,8 @@ export async function callGeminiWithPool(
   options: {
     temperature?: number;
     responseMimeType?: 'application/json' | 'text/plain';
+    /** JSON 응답 형식 고정 (형식이 깨진 JSON 방지) */
+    responseSchema?: Record<string, unknown>;
     timeoutMs?: number;
   } = {}
 ): Promise<GeminiCallResponse> {
@@ -121,6 +124,7 @@ export async function callGeminiWithPool(
           generationConfig: {
             temperature: options.temperature ?? 0.2,
             responseMimeType: options.responseMimeType ?? 'application/json',
+            ...(options.responseSchema ? { responseSchema: options.responseSchema } : {}),
           },
         }),
         signal: AbortSignal.timeout(timeoutMs),
@@ -128,7 +132,9 @@ export async function callGeminiWithPool(
 
       if (res.ok) {
         const data = await res.json();
-        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        // 생각 단계(thought) 부분은 빼고 실제 답만 이어 붙임
+        const parts: Array<{ text?: string; thought?: boolean }> = data?.candidates?.[0]?.content?.parts || [];
+        const text = parts.filter((p) => !p.thought && p.text).map((p) => p.text).join('');
         if (text) {
           state.consecutiveErrors = 0;
           state.cooldownUntil = 0;

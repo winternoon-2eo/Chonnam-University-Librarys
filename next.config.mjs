@@ -1,6 +1,10 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // 의미 검색 모델(onnxruntime 네이티브 모듈)은 번들하지 않고 서버에서 그대로 불러옴
+  experimental: {
+    serverComponentsExternalPackages: ['@huggingface/transformers', 'onnxruntime-node', 'sharp'],
+  },
   images: {
     remotePatterns: [
       {

@@ -189,9 +189,11 @@ export function BookCard({ book, onOpenPushModal }: BookCardProps) {
                 <p className="font-medium text-emerald-950 dark:text-emerald-200">
                   {book.aiCuration.recommendReason}
                 </p>
-                <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
-                  ⚡ 30분 공략 챕터: <span className="underline decoration-emerald-500/50">{book.aiCuration.targetChapter}</span>
-                </p>
+                {book.aiCuration.targetChapter && (
+                  <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+                    📖 먼저 읽을 부분: <span className="underline decoration-emerald-500/50">{book.aiCuration.targetChapter}</span>
+                  </p>
+                )}
               </div>
             </div>
 
