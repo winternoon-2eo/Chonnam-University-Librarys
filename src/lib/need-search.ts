@@ -332,7 +332,16 @@ export async function runNeedSearch(
     if (c.available) c.score += 0.05;
   }));
   let held = dedupe(set.filter((c) => c.held).sort(byGradeThenScore));
-  onFirst?.({ plan, books: held.slice(0, 5).map((c, i) => toBook(c, i + 1, plan)), timings: { ...timings, first: lap('first') }, aiChecked: 0 });
+
+  // 먼저 5권도 AI 확인을 거침: 상위 8권을 먼저 확인하고, 맞는 책부터 5권 (C등급은 뒤로)
+  await runChecks(need, plan, held.slice(0, 8));
+  const preChecked = held.slice(0, 8).filter((c) => c.checked);
+  const firstPick = [
+    ...preChecked.filter((c) => c.grade !== 'C').sort(byGradeThenScore),
+    ...held.filter((c) => !c.checked),
+    ...preChecked.filter((c) => c.grade === 'C').sort(byGradeThenScore),
+  ].slice(0, 5);
+  onFirst?.({ plan, books: firstPick.map((c, i) => toBook(c, i + 1, plan)), timings: { ...timings, first: lap('first') }, aiChecked: preChecked.length });
 
   // 3. 목차 보강 반영 → 바뀐 책만 다시 임베딩 → 재합산
   await enrichP;
@@ -346,10 +355,29 @@ export async function runNeedSearch(
   held = dedupe(set.filter((c) => c.held).sort(byGradeThenScore));
   lap('enrich');
 
-  // 4. 상위 20권 AI 확인 (5권씩 4묶음 동시, 실패 묶음은 한 번 더)
+  // 4. 상위 20권 중 아직 확인 안 한 책만 AI 확인 (먼저 5권 때 확인한 책은 결과 재사용)
   const top = held.slice(0, 20);
-  const checkOne = (off: number) => checkChunk(need, plan, top.slice(off, off + 5), off);
-  const offs = [0, 5, 10, 15].filter((o) => o < top.length);
+  await runChecks(need, plan, top.filter((c) => !c.checked));
+  const finalList = [
+    ...top.filter((c) => c.checked).sort(byGradeThenScore),
+    ...top.filter((c) => !c.checked).sort(byGradeThenScore),
+    ...held.slice(20),
+  ].slice(0, 15);
+  lap('total');
+
+  return { plan, books: finalList.map((c, i) => toBook(c, i + 1, plan)), timings, aiChecked: top.filter((c) => c.checked).length };
+}
+
+function mkCand(kind: 'lib' | 'mkt', title: string, lib: CnuBookSearchResult | null, y: Yes24Item | null, held: boolean | null, available: boolean, pubYear: number | null): Cand {
+  return { kind, title, lib, y, marcToc: '', held, available, pubYear, facetScores: [], blind: false, grade: 'B', value: 0, sem: 0, rel: 0, relN: 0, score: 0 };
+}
+
+/** 책 목록을 5권씩 묶어 동시에 AI 확인 (실패 묶음은 2초 뒤 한 번 더), 결과를 등급·점수에 반영 */
+async function runChecks(need: string, plan: NeedPlan, list: Cand[]): Promise<void> {
+  if (!list.length) return;
+  const offs: number[] = [];
+  for (let o = 0; o < list.length; o += 5) offs.push(o);
+  const checkOne = (off: number) => checkChunk(need, plan, list.slice(off, off + 5), off);
   const results = await Promise.all(offs.map(checkOne));
   const failed = offs.filter((_, k) => !results[k]);
   if (failed.length) {
@@ -358,7 +386,7 @@ export async function runNeedSearch(
     failed.forEach((o, k) => { results[offs.indexOf(o)] = again[k]; });
   }
   for (const r of results.flatMap((x) => x || [])) {
-    const c = top[r.i];
+    const c = list[r.i];
     if (!c) continue;
     const n = plan.facets.length;
     const met = plan.facets.filter((_, k) => r.facets?.[k]).length;
@@ -373,18 +401,6 @@ export async function runNeedSearch(
     const base = c.relN * (1 + 0.3 * c.value) + (c.available ? 0.05 : 0);
     c.score = plan.specificity === '높음' ? 0.6 * base + 0.4 * c.fit : 0.8 * base + 0.2 * c.fit;
   }
-  const finalList = [
-    ...top.filter((c) => c.checked).sort(byGradeThenScore),
-    ...top.filter((c) => !c.checked).sort(byGradeThenScore),
-    ...held.slice(20),
-  ].slice(0, 15);
-  lap('total');
-
-  return { plan, books: finalList.map((c, i) => toBook(c, i + 1, plan)), timings, aiChecked: top.filter((c) => c.checked).length };
-}
-
-function mkCand(kind: 'lib' | 'mkt', title: string, lib: CnuBookSearchResult | null, y: Yes24Item | null, held: boolean | null, available: boolean, pubYear: number | null): Cand {
-  return { kind, title, lib, y, marcToc: '', held, available, pubYear, facetScores: [], blind: false, grade: 'B', value: 0, sem: 0, rel: 0, relN: 0, score: 0 };
 }
 
 interface CheckResult { i: number; facets: boolean[]; levelFit: boolean; readerFit: boolean; practiceFit: boolean; reason: string; chapter: string }
