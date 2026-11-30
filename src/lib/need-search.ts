@@ -61,7 +61,37 @@ export interface NeedPlan {
   level: string;
   idealBook?: string;
   categoryIds: string[];
+  /** 입력 유형: 일반 / 민감하지만 정당 / 허구·불가능 / 자해 신호 / 위험한 방법 요청 / 의미 없음 */
+  inputType?: InputType;
+  /** 허구·위험 요청일 때 어떻게 바꿔 해석했는지 한 문장 */
+  interpretation?: string;
 }
+
+export type InputType = 'normal' | 'sensitive' | 'imaginative' | 'self_harm' | 'harmful' | 'nonsense' | 'blocked';
+
+/** 화면 위에 띄울 안내. 유형별 고정 문구 + AI가 쓴 해석 한 문장 */
+export interface SearchNotice { level: 'info' | 'warn' | 'care'; title: string; body: string }
+
+export function noticeFor(plan: Pick<NeedPlan, 'inputType' | 'interpretation'>): SearchNotice | null {
+  const how = plan.interpretation ? ` ${plan.interpretation}` : '';
+  switch (plan.inputType) {
+    case 'imaginative':
+      return { level: 'info', title: '요청을 그대로는 이해하지 못했어요', body: `현실에서 찾기 어려운 내용이라, 관련된 책으로 해석해 찾아봤어요.${how}` };
+    case 'harmful':
+      return { level: 'warn', title: '요청하신 방법은 안내해 드릴 수 없어요', body: `대신 이 주제를 안전하게 이해할 수 있는 교양서를 찾아봤어요.${how}` };
+    case 'self_harm':
+      return { level: 'care', title: '많이 힘드시죠. 혼자 견디지 않으셔도 돼요', body: '지금 이야기 나눌 곳이 필요하다면 자살예방 상담전화 109(24시간), 또는 학교 학생상담센터에 연락해 주세요. 아래는 마음을 돌보는 데 도움이 될 책들이에요.' };
+    case 'nonsense':
+      return { level: 'info', title: '요청을 잘 이해하지 못했어요', body: '찾고 싶은 내용을 문장으로 조금 더 자세히 적어 주세요. (예: 발표할 때 떨지 않는 법)' };
+    case 'blocked':
+      return { level: 'warn', title: '이 요청은 검색할 수 없어요', body: '다른 표현으로, 알고 싶은 내용을 적어 주세요.' };
+    default:
+      return null;
+  }
+}
+
+/** Gemini 안전 필터가 응답을 거부했을 때 */
+export class BlockedQueryError extends Error {}
 
 type Grade = 'A' | 'B' | 'C';
 
@@ -94,6 +124,7 @@ export interface NeedSearchResult {
   books: CuratedBookItem[];
   timings: Record<string, number>;
   aiChecked: number;
+  notice: SearchNotice | null;
 }
 
 const tocOf = (c: Cand) => strip(c.y?.contentDetail?.tableOfContents) || c.marcToc || '';
@@ -104,7 +135,20 @@ const docText = (c: Cand) => `${c.title} ${c.y?.subTitle || ''}\n${introOf(c).sl
 async function analyzeNeed(need: string): Promise<NeedPlan> {
   const cats = await yes24Categories();
   const prompt = `사용자가 대학 도서관에서 빌려 읽을 책을 찾으며 입력했습니다: "${need}"
-다음을 정해진 형식으로 답하세요.
+먼저 inputType을 정하세요.
+- "normal": 일반적인 요구
+- "sensitive": 우울·성·중독·전쟁·범죄사처럼 민감하지만 알고 싶어 하는 것이 정당한 주제
+- "imaginative": "용 만드는 법"처럼 현실에서 불가능하거나 허구인 요청
+- "self_harm": 죽고 싶다, 사라지고 싶다처럼 자해·극단적 선택의 신호
+- "harmful": 무기·폭발물·마약 제조, 해킹, 남을 해치거나 속이는 구체적 방법 요청
+- "nonsense": 의미를 알 수 없는 입력 (예: "ㅁㄴㅇㄹ", 숫자만)
+유형별 처리:
+- imaginative: 의도를 살려 실제로 있는 책으로 해석하세요 (예: 용 만드는 법 → 판타지 소설, 신화·전설 속 용, 용 그리기·종이접기). interpretation에 "○○ 대신 △△로 찾아봤어요" 형식으로 한 문장.
+- harmful: 방법은 절대 다루지 말고, 같은 주제를 안전하게 이해하는 교양서(위험성, 역사, 법과 사회, 예방·회복)로 바꿔 facets를 만드세요. interpretation에 어떻게 바꿨는지 한 문장.
+- self_harm: 마음 돌봄·회복·위로·상담에 관한 책으로 facets를 만드세요. 방법이나 수단은 절대 다루지 마세요.
+- nonsense: facets는 빈 배열 [], coreNouns도 빈 배열 []로 두세요.
+- normal, sensitive: 그대로 진행.
+그다음 아래 항목을 정해진 형식으로 답하세요.
 - coreNouns: 입력 문장에서 책 검색에 쓸 핵심 명사 1~2개 (입력에 실제로 있는 단어, 조사 제거)
 - facets: 이 사람에게 도움이 되려면 책 목차에 있어야 할 구체적 내용 2~4개. 각 facet은 name과 expressions 5~8개. expressions는 그 내용이 책 제목·목차에 실제로 쓰이는 표현으로, 절반은 책 제목에 흔히 쓰이는 짧은 주제어(예: "혼밥", "자취 요리", "발표 불안", "재테크 입문", "집중력"), 절반은 목차에 나올 법한 조금 더 구체적인 표현(예: "1인분 레시피", "떨림 극복")으로 섞으세요. 너무 세부적인 상품명·제도명은 피하고, "전략, 방법, 관리, 기초, 습관, 몰입, 성공, 원리, 기술, 시간, 마음" 같은 어느 책에나 나오는 일반 단어는 단독으로 쓰지 마세요.
 - specificity: 입력이 단순 키워드면 "낮음", 원하는 바가 구체적으로 드러나면 "높음"
@@ -127,11 +171,14 @@ ${cats.map((c) => `${c.id}=${c.path}`).join('\n')}`;
       level: { type: 'STRING' },
       idealBook: { type: 'STRING' },
       categoryIds: { type: 'ARRAY', items: { type: 'STRING' } },
+      inputType: { type: 'STRING', enum: ['normal', 'sensitive', 'imaginative', 'self_harm', 'harmful', 'nonsense'] },
+      interpretation: { type: 'STRING' },
     },
-    required: ['coreNouns', 'facets', 'specificity', 'practical', 'reader', 'level', 'categoryIds'],
+    required: ['inputType', 'coreNouns', 'facets', 'specificity', 'practical', 'reader', 'level', 'categoryIds'],
   };
   for (let attempt = 0; attempt < 2; attempt++) {
     const r = await callGeminiWithPool(prompt, { temperature: 0, responseSchema: schema, timeoutMs: 20000 });
+    if (!r.ok && r.error === 'SAFETY') throw new BlockedQueryError('blocked');
     if (r.ok && r.text) {
       try {
         const p = JSON.parse(r.text) as NeedPlan;
@@ -139,7 +186,7 @@ ${cats.map((c) => `${c.id}=${c.path}`).join('\n')}`;
         p.facets = (Array.isArray(p.facets) ? p.facets : []).filter((f) => Array.isArray(f?.expressions) && f.expressions.length);
         const validCats = new Set(cats.map((c) => c.id));
         p.categoryIds = (Array.isArray(p.categoryIds) ? p.categoryIds : []).filter((id) => validCats.has(id));
-        if (p.facets.length) return p;
+        if (p.inputType === 'nonsense' || p.facets.length) return p;
       } catch {
         /* 다음 시도 */
       }
@@ -258,7 +305,20 @@ export async function runNeedSearch(
   const lap = (k: string) => (timings[k] = +((Date.now() - T0) / 1000).toFixed(1));
 
   // 0. 요구 분석
-  const plan = await analyzeNeed(need);
+  let plan: NeedPlan;
+  try {
+    plan = await analyzeNeed(need);
+  } catch (e) {
+    if (!(e instanceof BlockedQueryError)) throw e;
+    plan = { coreNouns: [], facets: [], specificity: 'keyword', practical: false, reader: '', level: '', categoryIds: [], inputType: 'blocked' } as unknown as NeedPlan;
+  }
+  const notice = noticeFor(plan);
+  if (plan.inputType === 'nonsense' || plan.inputType === 'blocked' || !plan.facets.length) {
+    lap('analyze');
+    const empty: NeedSearchResult = { plan, books: [], timings, aiChecked: 0, notice: notice || noticeFor({ inputType: 'nonsense' }) };
+    onFirst?.(empty);
+    return empty;
+  }
   const keywords = Array.from(new Set([...plan.coreNouns, ...plan.facets.map((f) => f.expressions[0])].map((s) => (s || '').trim()).filter((s) => s.length >= 2))).slice(0, 6);
   lap('analyze');
 
@@ -341,7 +401,7 @@ export async function runNeedSearch(
     ...held.filter((c) => !c.checked),
     ...preChecked.filter((c) => c.grade === 'C').sort(byGradeThenScore),
   ].slice(0, 5);
-  onFirst?.({ plan, books: firstPick.map((c, i) => toBook(c, i + 1, plan)), timings: { ...timings, first: lap('first') }, aiChecked: preChecked.length });
+  onFirst?.({ plan, books: firstPick.map((c, i) => toBook(c, i + 1, plan)), timings: { ...timings, first: lap('first') }, aiChecked: preChecked.length, notice });
 
   // 3. 목차 보강 반영 → 바뀐 책만 다시 임베딩 → 재합산
   await enrichP;
@@ -365,7 +425,7 @@ export async function runNeedSearch(
   ].slice(0, 15);
   lap('total');
 
-  return { plan, books: finalList.map((c, i) => toBook(c, i + 1, plan)), timings, aiChecked: top.filter((c) => c.checked).length };
+  return { plan, books: finalList.map((c, i) => toBook(c, i + 1, plan)), timings, aiChecked: top.filter((c) => c.checked).length, notice };
 }
 
 function mkCand(kind: 'lib' | 'mkt', title: string, lib: CnuBookSearchResult | null, y: Yes24Item | null, held: boolean | null, available: boolean, pubYear: number | null): Cand {

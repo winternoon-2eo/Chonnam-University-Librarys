@@ -82,6 +82,8 @@ export async function GET(request: NextRequest) {
         facets: r.plan.facets.map((f) => f.name),
         reader: r.plan.reader,
         aiChecked: r.aiChecked,
+        inputType: r.plan.inputType || 'normal',
+        notice: r.notice,
         timings: r.timings,
       },
       books,

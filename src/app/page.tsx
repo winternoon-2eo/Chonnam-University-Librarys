@@ -18,7 +18,15 @@ interface SearchMeta {
   facets: string[];
   reader: string;
   aiChecked: number;
+  inputType?: string;
+  notice?: { level: 'info' | 'warn' | 'care'; title: string; body: string } | null;
 }
+
+const NOTICE_STYLE = {
+  info: 'border-sky-500/30 bg-sky-50/80 text-sky-900 dark:bg-sky-950/40 dark:text-sky-200',
+  warn: 'border-amber-500/40 bg-amber-50/80 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200',
+  care: 'border-rose-500/40 bg-rose-50/90 text-rose-900 dark:bg-rose-950/40 dark:text-rose-200',
+};
 
 const MAX_BOOKS = 15;
 
@@ -145,6 +153,20 @@ export default function HomePage() {
                 {meta.campus === 'yeosu' ? '🌊 여수캠퍼스' : meta.campus === 'all' ? '🌐 전남대 전체' : '🏛️ 광주캠퍼스'}
               </span>
             </div>
+            {meta.notice && (
+              <div role={meta.notice.level === 'care' ? 'alert' : 'status'} className={`flex items-start gap-2.5 rounded-xl border px-4 py-3 shadow-sm ${NOTICE_STYLE[meta.notice.level]}`}>
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div className="space-y-1">
+                  <p className={meta.notice.level === 'care' ? 'text-sm font-bold' : 'text-xs font-bold'}>{meta.notice.title}</p>
+                  <p className="text-xs leading-relaxed">{meta.notice.body}</p>
+                  {meta.notice.level === 'care' && (
+                    <p className="pt-1 text-sm font-bold">
+                      📞 <a href="tel:109" className="underline">자살예방 상담전화 109</a> (24시간 · 무료)
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
             {meta.facets?.length > 0 && (
               <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-50/80 px-4 py-3 text-xs text-emerald-900 shadow-sm dark:bg-emerald-950/40 dark:text-emerald-200">
                 <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
@@ -204,7 +226,7 @@ export default function HomePage() {
         )}
 
         {/* 결과 없음 */}
-        {!isLoading && !errorMessage && meta && allBooks.length === 0 && (
+        {!isLoading && !errorMessage && meta && allBooks.length === 0 && !(meta.inputType === 'nonsense' || meta.inputType === 'blocked') && (
           <div className="my-12 rounded-2xl border border-dashed border-border/80 p-8 text-center">
             <Library className="mx-auto h-10 w-10 text-muted-foreground/60" />
             <h3 className="mt-3 text-base font-semibold text-foreground">전남대 도서관에서 맞는 책을 찾지 못했습니다</h3>

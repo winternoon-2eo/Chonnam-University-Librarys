@@ -140,6 +140,13 @@ export async function callGeminiWithPool(
           state.cooldownUntil = 0;
           return { ok: true, text, modelUsed: chosen.name, isLite: chosen.isLite };
         }
+        // 안전 필터 차단: 다른 모델로 넘겨도 같은 결과라 바로 알림
+        const finish = data?.candidates?.[0]?.finishReason;
+        if (data?.promptFeedback?.blockReason || finish === 'SAFETY' || finish === 'PROHIBITED_CONTENT') {
+          state.consecutiveErrors = 0;
+          return { ok: false, error: 'SAFETY', modelUsed: chosen.name };
+        }
+        continue;
       }
 
       // Handle 429 Rate Limit or 503 Overloaded
