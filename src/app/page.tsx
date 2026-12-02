@@ -19,6 +19,7 @@ interface SearchMeta {
   reader: string;
   aiChecked: number;
   inputType?: string;
+  wantType?: 'intro' | 'practice' | 'none';
   notice?: { level: 'info' | 'warn' | 'care'; title: string; body: string } | null;
 }
 
@@ -29,6 +30,9 @@ const NOTICE_STYLE = {
 };
 
 const MAX_BOOKS = 15;
+
+type BookTab = 'all' | 'intro' | 'practice';
+const TAB_LABEL: Record<BookTab, string> = { all: '전체', intro: '입문용', practice: '실전용' };
 
 /**
  * 메인 검색 화면 (필요 문장 검색)
@@ -47,6 +51,7 @@ export default function HomePage() {
   const [fullError, setFullError] = useState(false);
   const [shownCount, setShownCount] = useState(5);
   const [meta, setMeta] = useState<SearchMeta | null>(null);
+  const [tab, setTab] = useState<BookTab>('all');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [loadingStage, setLoadingStage] = useState('');
   const searchSeq = useRef(0); // 이전 검색의 늦은 응답이 새 결과를 덮어쓰지 않게
@@ -75,38 +80,65 @@ export default function HomePage() {
     setFullError(false);
     setShownCount(5);
     setMeta(null);
+    setTab('all');
 
-    const url = (phase: 'first' | 'full') => `/api/search?q=${encodeURIComponent(q)}&campus=${c}&phase=${phase}`;
-
-    // 최종 결과는 먼저 5권과 동시에 요청해 둠 (서버에서는 같은 검색 한 번만 실행)
-    const fullP = fetch(url('full')).then(async (res) => {
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      return data;
-    });
+    // 한 연결로 받음: 1줄 = 먼저 5권, 2줄 = 최종 15권 (NDJSON)
+    let gotFirst = false;
+    let gotFull = false;
+    const onLine = (data: any) => {
+      if (seq !== searchSeq.current) return;
+      if (data.phase === 'first') {
+        gotFirst = true;
+        setFirstBooks(data.books || []);
+        setMeta(data.meta || null);
+        // 사용자가 문장에서 수준을 밝혔으면 그 탭을 먼저 연다
+        const want = data.meta?.wantType;
+        if (want === 'intro' || want === 'practice') setTab(want);
+        setIsLoading(false);
+      } else if (data.phase === 'full') {
+        gotFull = true;
+        setFullBooks(data.books || []);
+        setMeta(data.meta || null);
+      } else if (data.phase === 'full-error') {
+        setFullError(true);
+      } else if (data.phase === 'error') {
+        throw new Error(data.error || '검색 중 오류가 발생했습니다.');
+      }
+    };
 
     try {
-      const res = await fetch(url('first'));
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || '검색 중 오류가 발생했습니다.');
-      if (seq !== searchSeq.current) return;
-      setFirstBooks(data.books || []);
-      setMeta(data.meta || null);
+      const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&campus=${c}`);
+      if (!res.ok || !res.body) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || '검색 중 오류가 발생했습니다.');
+      }
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (value) buf += dec.decode(value, { stream: true });
+        let nl: number;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (line) onLine(JSON.parse(line));
+        }
+        if (done) break;
+      }
+      if (buf.trim()) onLine(JSON.parse(buf));
+      if (seq === searchSeq.current && !gotFirst) throw new Error('검색 결과를 받지 못했습니다. 다시 시도해 주세요.');
+      if (seq === searchSeq.current && !gotFull) setFullError(true);
     } catch (err: any) {
       if (seq !== searchSeq.current) return;
-      setErrorMessage(err?.message?.includes('fetch') ? '서버와 연결이 잠시 끊겼습니다. 다시 시도해 주세요.' : err?.message || '검색 중 오류가 발생했습니다.');
-      setIsLoading(false);
-      return;
-    }
-    setIsLoading(false);
-
-    try {
-      const data = await fullP;
-      if (seq !== searchSeq.current) return;
-      setFullBooks(data.books || []);
-      setMeta(data.meta || null);
-    } catch {
-      if (seq === searchSeq.current) setFullError(true);
+      if (gotFirst) {
+        // 먼저 5권은 보여줬고 이후 연결만 끊긴 경우
+        setFullError(true);
+      } else {
+        setErrorMessage(/fetch|network|Failed/i.test(err?.message || '') ? '서버와 연결이 잠시 끊겼습니다. 다시 시도해 주세요.' : err?.message || '검색 중 오류가 발생했습니다.');
+      }
+    } finally {
+      if (seq === searchSeq.current) setIsLoading(false);
     }
   };
 
@@ -124,7 +156,11 @@ export default function HomePage() {
     return merged.slice(0, MAX_BOOKS).map((b, i) => ({ ...b, rank: i + 1 }));
   }, [firstBooks, fullBooks]);
 
-  const filtered = availableOnly ? allBooks.filter((b) => b.status === 'AVAILABLE') : allBooks;
+  // 입문용/실전용 탭: '둘 다'인 책은 양쪽에 모두 표시, AI 확인 전 책은 '전체'에만
+  const inTab = (b: CuratedBookItem, t: BookTab) =>
+    t === 'all' || b.aiCuration.bookType === 'both' || b.aiCuration.bookType === t;
+  const tabCount = (t: BookTab) => allBooks.filter((b) => inTab(b, t)).length;
+  const filtered = allBooks.filter((b) => inTab(b, tab) && (!availableOnly || b.status === 'AVAILABLE'));
   const displayed = filtered.slice(0, shownCount);
   const moreAvailable = fullBooks ? filtered.length > shownCount : true;
 
@@ -233,6 +269,39 @@ export default function HomePage() {
             <p className="mx-auto mt-2 max-w-md text-xs leading-relaxed text-muted-foreground">
               조금 다르게 표현해서 다시 찾아보시거나, 도서관에 희망도서를 신청해 보세요.
             </p>
+          </div>
+        )}
+
+        {/* 입문용/실전용 탭 */}
+        {!isLoading && !errorMessage && allBooks.length > 0 && (
+          <div className="mb-5 space-y-2">
+            <div role="tablist" className="flex gap-2">
+              {(['all', 'intro', 'practice'] as BookTab[]).map((t) => (
+                <button
+                  key={t}
+                  role="tab"
+                  aria-selected={tab === t}
+                  onClick={() => { setTab(t); setShownCount(5); }}
+                  className={`rounded-full border px-4 py-1.5 text-xs font-bold transition-colors ${
+                    tab === t
+                      ? 'border-emerald-600 bg-emerald-700 text-white dark:bg-emerald-600'
+                      : 'border-border bg-card text-muted-foreground hover:bg-muted'
+                  }`}
+                >
+                  {TAB_LABEL[t]} {fullBooks ? tabCount(t) : ''}
+                </button>
+              ))}
+            </div>
+            {tab !== 'all' && fullBooks && tabCount(tab) < 5 && (
+              <p className="text-xs text-muted-foreground">
+                {tabCount(tab) === 0
+                  ? `이 고민에 맞는 ${TAB_LABEL[tab]} 책은 찾지 못했어요. ‘전체’ 탭에서 다른 책을 확인해 보세요.`
+                  : `${TAB_LABEL[tab]} 책은 ${tabCount(tab)}권만 찾았어요.`}
+              </p>
+            )}
+            {tab !== 'all' && !fullBooks && (
+              <p className="text-xs text-muted-foreground">AI가 나머지 책을 확인하는 중이라 더 늘어날 수 있어요.</p>
+            )}
           </div>
         )}
 

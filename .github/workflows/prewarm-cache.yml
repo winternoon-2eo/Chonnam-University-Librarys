@@ -1,10 +1,9 @@
 name: VibeLib Daily Cache Pre-warmer
 
 on:
-  schedule:
-    # Runs every day at 04:00 AM KST (19:00 UTC)
-    - cron: '0 19 * * *'
-  workflow_dispatch: # Allows manual trigger from GitHub Actions web UI anytime
+  # 매일 새벽 자동 실행은 끔 (2026-12: 새벽 작업 안 하기로 결정, 옛 /api/curate 대상).
+  # 필요하면 GitHub Actions 화면에서 직접 실행만 가능
+  workflow_dispatch:
 
 jobs:
   prewarm:

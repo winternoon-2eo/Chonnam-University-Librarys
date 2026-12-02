@@ -44,7 +44,19 @@ export interface CnuBookDetail {
   cnuDetailUrl: string;
 }
 
-let globalCnuCookies = '';
+// 쿠키는 이름별로 최신 값 하나만 유지 (예전엔 응답마다 이어 붙여 헤더가 끝없이 커졌고,
+// 서버가 요청을 거부해 검색 결과가 0권이 되는 문제가 있었음)
+const cnuCookieJar = new Map<string, string>();
+const cookieString = () => Array.from(cnuCookieJar.entries()).map(([k, v]) => `${k}=${v}`).join('; ');
+function storeCookies(raw: string[] | undefined): string {
+  if (!raw) return '';
+  const pairs = raw.map((c) => c.split(';')[0]).filter((p) => p.includes('='));
+  for (const p of pairs) {
+    const i = p.indexOf('=');
+    cnuCookieJar.set(p.slice(0, i).trim(), p.slice(i + 1).trim());
+  }
+  return pairs.join('; ');
+}
 
 /**
  * Resilient HTTP fetcher for CNU Library servers (handles university TLS/keep-alive quirks & WAF challenge redirects)
@@ -56,7 +68,7 @@ function fetchHttps(
 ): Promise<{ status: number; data: string }> {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
-    const cookieHeader = [globalCnuCookies, extraCookie].filter(Boolean).join('; ');
+    const cookieHeader = [cookieString(), extraCookie].filter(Boolean).join('; ');
 
     const headers: Record<string, string> = {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
@@ -79,12 +91,7 @@ function fetchHttps(
 
     const req = https.request(options, (res) => {
       // Capture Set-Cookie headers from CNU Library WAF challenge
-      const rawCookies = res.headers['set-cookie'];
-      let newCookies = '';
-      if (rawCookies && Array.isArray(rawCookies)) {
-        newCookies = rawCookies.map((c) => c.split(';')[0]).join('; ');
-        globalCnuCookies = [globalCnuCookies, newCookies].filter(Boolean).join('; ');
-      }
+      const newCookies = storeCookies(res.headers['set-cookie']);
 
       // Follow 301, 302, 307, 308 redirects with cookies
       if (
@@ -93,6 +100,12 @@ function fetchHttps(
         maxRedirects > 0
       ) {
         let redirectUrl = res.headers.location;
+        // 로그인 화면으로 보내면(하루 이용 한도 초과·해외 IP 등) 결과 0권으로 오해하지 않게 오류로 알림
+        if (/\/login\b|ssoLogin|sso\.jnu|idpm\.jnu/i.test(redirectUrl)) {
+          res.resume();
+          cnuLoginWallAt = Date.now();
+          return reject(new Error(`CNU_LOGIN_REQUIRED${/dailyLimit/i.test(redirectUrl) ? ':dailyLimit' : ''}`));
+        }
         if (!redirectUrl.startsWith('http')) {
           redirectUrl = `${parsed.protocol}//${parsed.host}${redirectUrl.startsWith('/') ? '' : '/'}${redirectUrl}`;
         }
@@ -115,13 +128,22 @@ function fetchHttps(
   });
 }
 
+/** 전남대가 마지막으로 로그인 화면(하루 한도 등)으로 보낸 시각 */
+let cnuLoginWallAt = 0;
+/** 최근 10분 안에 전남대가 로그인 화면으로 막았는지 */
+export function cnuLoginWallRecent(): boolean {
+  return Date.now() - cnuLoginWallAt < 10 * 60 * 1000;
+}
+
 async function fetchWithRetry(url: string, retries = 2): Promise<{ status: number; data: string }> {
-  for (let attempt = 1; attempt <= retries; attempt++) {
+  // 연결 끊김(ECONNRESET 등)은 한 번 더 시도. 로그인 화면으로 막힌 경우는 다시 시도해도 같으므로 바로 실패
+  const tries = Math.max(retries, 3);
+  for (let attempt = 1; attempt <= tries; attempt++) {
     try {
       return await fetchHttps(url);
-    } catch (err) {
-      if (attempt === retries) throw err;
-      await new Promise((r) => setTimeout(r, 350));
+    } catch (err: any) {
+      if (attempt === tries || String(err?.message).startsWith('CNU_LOGIN_REQUIRED')) throw err;
+      await new Promise((r) => setTimeout(r, 400 * attempt));
     }
   }
   throw new Error('Failed after retries');

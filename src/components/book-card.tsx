@@ -87,6 +87,13 @@ export function BookCard({ book, onOpenPushModal }: BookCardProps) {
             <Sparkles className="mr-1 h-3 w-3 text-emerald-600 dark:text-emerald-400" />
             {book.aiCuration.badge}
           </Badge>
+
+          {/* 입문용 / 실전용 / 둘 다 */}
+          {book.aiCuration.bookType && (
+            <Badge variant="outline" className="border-sky-500/40 bg-sky-50 text-xs font-semibold text-sky-800 dark:bg-sky-950/60 dark:text-sky-300">
+              {book.aiCuration.bookType === 'intro' ? '🌱 입문용' : book.aiCuration.bookType === 'practice' ? '🛠️ 실전용' : '🌱🛠️ 입문·실전 둘 다'}
+            </Badge>
+          )}
         </div>
 
         {/* Rating and Popularity */}

@@ -14,6 +14,7 @@ import {
   searchCnuLibrary,
   searchCnuByIsbn,
   getCnuMarcInfo,
+  cnuLoginWallRecent,
 } from './cnu-library';
 import { Yes24Item, yes24Search, yes24DetailByIsbn, yes24Bestseller, yes24Categories } from './yes24-official';
 import { callGeminiWithPool } from './gemini-pool';
@@ -65,6 +66,10 @@ export interface NeedPlan {
   inputType?: InputType;
   /** 허구·위험 요청일 때 어떻게 바꿔 해석했는지 한 문장 */
   interpretation?: string;
+  /** 사용자가 문장에서 직접 밝힌 수준 (화면 기본 탭) */
+  wantType?: 'intro' | 'practice' | 'none';
+  /** 이 서비스 데이터로 확인할 수 없는 요청 조건 (예: "서평(리뷰)이 좋은 책") */
+  unsupported?: string;
 }
 
 export type InputType = 'normal' | 'sensitive' | 'imaginative' | 'self_harm' | 'harmful' | 'nonsense' | 'blocked';
@@ -72,8 +77,16 @@ export type InputType = 'normal' | 'sensitive' | 'imaginative' | 'self_harm' | '
 /** 화면 위에 띄울 안내. 유형별 고정 문구 + AI가 쓴 해석 한 문장 */
 export interface SearchNotice { level: 'info' | 'warn' | 'care'; title: string; body: string }
 
-export function noticeFor(plan: Pick<NeedPlan, 'inputType' | 'interpretation'>): SearchNotice | null {
+export function noticeFor(plan: Pick<NeedPlan, 'inputType' | 'interpretation' | 'unsupported'>): SearchNotice | null {
   const how = plan.interpretation ? ` ${plan.interpretation}` : '';
+  const un = (plan.unsupported || '').trim();
+  if (un && (!plan.inputType || plan.inputType === 'normal' || plan.inputType === 'sensitive')) {
+    return {
+      level: 'info',
+      title: `‘${un.replace(/^[‘'"]|[’'"]$/g, '')}’은 찾을 수 없어요`,
+      body: `이 서비스는 독자 리뷰·평가 같은 데이터를 받을 수 없어, 그 조건으로는 책을 고르지 못해요.${how || ' 대신 목차와 소개가 요청과 맞는 책으로 찾아봤어요.'}`,
+    };
+  }
   switch (plan.inputType) {
     case 'imaginative':
       return { level: 'info', title: '요청을 그대로는 이해하지 못했어요', body: `현실에서 찾기 어려운 내용이라, 관련된 책으로 해석해 찾아봤어요.${how}` };
@@ -89,6 +102,13 @@ export function noticeFor(plan: Pick<NeedPlan, 'inputType' | 'interpretation'>):
       return null;
   }
 }
+
+/** 전남대 도서관이 로그인 화면으로 막아(하루 이용 한도 등) 책을 확인하지 못했을 때 */
+const CNU_LIMIT_NOTICE: SearchNotice = {
+  level: 'warn',
+  title: '지금은 전남대 도서관 소장 정보를 확인할 수 없어요',
+  body: '도서관 사이트의 이용 한도에 걸려 책 목록을 가져오지 못했어요. 잠시 후 다시 시도해 주세요.',
+};
 
 /** Gemini 안전 필터가 응답을 거부했을 때 */
 export class BlockedQueryError extends Error {}
@@ -117,7 +137,13 @@ interface Cand {
   fit?: number;
   reason?: string;
   chapter?: string;
+  bookType?: 'intro' | 'practice' | 'both';
+  /** AI 확인 결과 다루는 핵심 내용 수 (0이면 관련 없는 책 → 결과에서 뺌) */
+  met?: number;
 }
+
+/** AI가 핵심 내용을 하나도 다루지 않는다고 판단한 책 */
+const irrelevant = (c: Cand) => c.checked === true && c.met === 0;
 
 export interface NeedSearchResult {
   plan: NeedPlan;
@@ -154,6 +180,8 @@ async function analyzeNeed(need: string): Promise<NeedPlan> {
 - specificity: 입력이 단순 키워드면 "낮음", 원하는 바가 구체적으로 드러나면 "높음"
 - practical: 실용·기술·자기계발 성격이면 true, 인문·문학·고전 성격이면 false
 - reader: 대상 독자 한 줄 (예: 사회초년생), level: "입문" 또는 "심화"
+- unsupported: 이 서비스가 확인할 수 있는 것은 책 제목·목차·소개, 출간연도, 서점 판매지수, 전남대 소장·대출 가능 여부뿐입니다. 요청에 이걸로 확인할 수 없는 조건(예: 독자 서평·리뷰가 좋은 책, 서평이 잘 쓰인 책, 대출 순위, 가격, 전자책 여부, 특정인이 추천한 책)이 있으면 그 조건을 짧게 적으세요(예: "서평(리뷰)이 좋은 책"). 이때 interpretation에 대신 어떻게 해석해 찾았는지 한 문장(예: "‘서평 쓰는 법’을 다룬 책으로 찾아봤어요"). 해석이 두 가지로 갈리면 확인할 수 없는 쪽을 unsupported로, 찾은 쪽을 interpretation으로 쓰세요. 없으면 빈 문자열.
+- wantType: 사용자가 문장에서 수준을 직접 밝혔을 때만 "intro"(처음·기초·입문·쉽게 등) 또는 "practice"(바로 써먹을·실전·실무·당장 등), 밝히지 않았으면 "none"
 - idealBook: 이 사람에게 딱 맞는 가상의 책 한 권의 소개 2문장과 목차 6~8줄 (실제 책 제목은 쓰지 말 것)
 - categoryIds: 아래 YES24 분야 중 가장 맞는 분야 ID 최대 2개
 ${cats.map((c) => `${c.id}=${c.path}`).join('\n')}`;
@@ -173,8 +201,10 @@ ${cats.map((c) => `${c.id}=${c.path}`).join('\n')}`;
       categoryIds: { type: 'ARRAY', items: { type: 'STRING' } },
       inputType: { type: 'STRING', enum: ['normal', 'sensitive', 'imaginative', 'self_harm', 'harmful', 'nonsense'] },
       interpretation: { type: 'STRING' },
+      wantType: { type: 'STRING', enum: ['intro', 'practice', 'none'] },
+      unsupported: { type: 'STRING' },
     },
-    required: ['inputType', 'coreNouns', 'facets', 'specificity', 'practical', 'reader', 'level', 'categoryIds'],
+    required: ['inputType', 'coreNouns', 'facets', 'specificity', 'practical', 'reader', 'level', 'categoryIds', 'wantType'],
   };
   for (let attempt = 0; attempt < 2; attempt++) {
     const r = await callGeminiWithPool(prompt, { temperature: 0, responseSchema: schema, timeoutMs: 20000 });
@@ -285,6 +315,7 @@ function toBook(c: Cand, rank: number, plan: NeedPlan): CuratedBookItem {
         `‘${plan.facets.map((f) => f.name).join('’, ‘')}’과 관련된 내용이 제목·목차에 있는 책입니다. (AI 상세 확인 전)`,
       targetChapter: c.chapter || '',
       badge: c.checked ? GRADE_BADGE[c.grade] : '🔎 관련 도서',
+      bookType: c.bookType,
     },
     links: {
       cnuDetailUrl: lib?.cnuDetailUrl || '',
@@ -376,9 +407,17 @@ export async function runNeedSearch(
     ...pool.filter((c) => c.kind === 'mkt' && kwIsbn.has(c.y!.isbn13!)).slice(0, 60),
     ...pool.filter((c) => c.kind === 'mkt' && !kwIsbn.has(c.y!.isbn13!)).sort((a, b) => (b.y?.salePoint || 0) - (a.y?.salePoint || 0)).slice(0, 20),
   ].sort((a, b) => lexSum(b) - lexSum(a) || b.value - a.value).slice(0, 120);
-  const [qVec] = await embedTexts([`${need}\n${plan.idealBook || ''}`], 'query');
-  const vecs = await embedTexts(set.map(docText), 'passage');
-  set.forEach((c, i) => { c.sem = similarity(qVec, vecs[i]); c.embText = docText(c); });
+  // 의미 검색 모델을 못 불러오면(배포 환경 문제 등) 단어 일치 점수만으로 계속 진행
+  let qVec: number[] | null = null;
+  try {
+    [qVec] = await embedTexts([`${need}\n${plan.idealBook || ''}`], 'query');
+    const vecs = await embedTexts(set.map(docText), 'passage');
+    set.forEach((c, i) => { c.sem = similarity(qVec!, vecs[i]); c.embText = docText(c); });
+  } catch (e: any) {
+    console.warn('[need-search] 의미 검색 모델 사용 불가, 단어 일치만 사용:', e?.message);
+    qVec = null;
+    set.forEach((c) => { c.sem = 0; c.embText = docText(c); });
+  }
   fuse(set);
   lap('embed');
 
@@ -393,39 +432,47 @@ export async function runNeedSearch(
   }));
   let held = dedupe(set.filter((c) => c.held).sort(byGradeThenScore));
 
-  // 먼저 5권도 AI 확인을 거침: 상위 8권을 먼저 확인하고, 맞는 책부터 5권 (C등급은 뒤로)
+  // 먼저 5권도 AI 확인을 거침: 상위 8권을 먼저 확인하고, 맞는 책부터 5권 (C등급은 뒤로, 관련 없는 책은 제외)
   await runChecks(need, plan, held.slice(0, 8));
-  const preChecked = held.slice(0, 8).filter((c) => c.checked);
+  const preChecked = held.slice(0, 8).filter((c) => c.checked && !irrelevant(c));
   const firstPick = [
     ...preChecked.filter((c) => c.grade !== 'C').sort(byGradeThenScore),
     ...held.filter((c) => !c.checked),
     ...preChecked.filter((c) => c.grade === 'C').sort(byGradeThenScore),
   ].slice(0, 5);
-  onFirst?.({ plan, books: firstPick.map((c, i) => toBook(c, i + 1, plan)), timings: { ...timings, first: lap('first') }, aiChecked: preChecked.length, notice });
+  const noticeIfEmpty = (n: number) => (n === 0 && cnuLoginWallRecent() ? CNU_LIMIT_NOTICE : notice);
+  onFirst?.({ plan, books: firstPick.map((c, i) => toBook(c, i + 1, plan)), timings: { ...timings, first: lap('first') }, aiChecked: preChecked.length, notice: noticeIfEmpty(firstPick.length) });
 
   // 3. 목차 보강 반영 → 바뀐 책만 다시 임베딩 → 재합산
   await enrichP;
   scoreLexicalAndValue(pool, plan);
   const changed = set.filter((c) => c.kind === 'lib' && docText(c) !== c.embText);
-  if (changed.length) {
-    const v = await embedTexts(changed.map(docText), 'passage');
-    changed.forEach((c, i) => { c.sem = similarity(qVec, v[i]); c.embText = docText(c); });
+  if (changed.length && qVec) {
+    const q0 = qVec;
+    const v = await embedTexts(changed.map(docText), 'passage').catch(() => null);
+    if (v) changed.forEach((c, i) => { c.sem = similarity(q0, v[i]); c.embText = docText(c); });
   }
   fuse(set);
-  held = dedupe(set.filter((c) => c.held).sort(byGradeThenScore));
+  held = dedupe(set.filter((c) => c.held && !irrelevant(c)).sort(byGradeThenScore));
   lap('enrich');
 
   // 4. 상위 20권 중 아직 확인 안 한 책만 AI 확인 (먼저 5권 때 확인한 책은 결과 재사용)
   const top = held.slice(0, 20);
   await runChecks(need, plan, top.filter((c) => !c.checked));
+  // 관련 없는 책을 빼서 15권이 안 되면 다음 10권까지 확인해 채움 (AI 호출 최대 2회 추가)
+  const pool2 = top.filter((c) => !irrelevant(c));
+  if (pool2.length < 15) {
+    const extra = held.slice(20, 30);
+    await runChecks(need, plan, extra);
+    pool2.push(...extra.filter((c) => !irrelevant(c)));
+  }
   const finalList = [
-    ...top.filter((c) => c.checked).sort(byGradeThenScore),
-    ...top.filter((c) => !c.checked).sort(byGradeThenScore),
-    ...held.slice(20),
+    ...pool2.filter((c) => c.checked).sort(byGradeThenScore),
+    ...pool2.filter((c) => !c.checked).sort(byGradeThenScore),
   ].slice(0, 15);
   lap('total');
 
-  return { plan, books: finalList.map((c, i) => toBook(c, i + 1, plan)), timings, aiChecked: top.filter((c) => c.checked).length, notice };
+  return { plan, books: finalList.map((c, i) => toBook(c, i + 1, plan)), timings, aiChecked: finalList.filter((c) => c.checked).length, notice: noticeIfEmpty(finalList.length) };
 }
 
 function mkCand(kind: 'lib' | 'mkt', title: string, lib: CnuBookSearchResult | null, y: Yes24Item | null, held: boolean | null, available: boolean, pubYear: number | null): Cand {
@@ -454,16 +501,18 @@ async function runChecks(need: string, plan: NeedPlan, list: Cand[]): Promise<vo
     if (!r.readerFit) g = g === 'A' ? 'B' : 'C';
     if (c.blind && g === 'A') g = 'B';
     c.checked = true;
+    c.met = met;
     c.grade = g;
     c.fit = [r.levelFit, r.readerFit, r.practiceFit].filter(Boolean).length / 3;
     c.reason = r.reason;
     c.chapter = r.chapter;
+    c.bookType = r.bookType === 'intro' || r.bookType === 'practice' || r.bookType === 'both' ? r.bookType : undefined;
     const base = c.relN * (1 + 0.3 * c.value) + (c.available ? 0.05 : 0);
     c.score = plan.specificity === '높음' ? 0.6 * base + 0.4 * c.fit : 0.8 * base + 0.2 * c.fit;
   }
 }
 
-interface CheckResult { i: number; facets: boolean[]; levelFit: boolean; readerFit: boolean; practiceFit: boolean; reason: string; chapter: string }
+interface CheckResult { i: number; facets: boolean[]; levelFit: boolean; readerFit: boolean; practiceFit: boolean; reason: string; chapter: string; bookType?: string }
 
 async function checkChunk(need: string, plan: NeedPlan, chunk: Cand[], off: number): Promise<CheckResult[] | null> {
   if (!chunk.length) return [];
@@ -477,6 +526,7 @@ async function checkChunk(need: string, plan: NeedPlan, chunk: Cand[], off: numb
 - practiceFit: 바로 따라 할 실천 내용이 있으면 true
 - reason: 이 사람에게 도움이 되는 이유 한 문장 (목차·소개에 있는 내용만, 없으면 "목차 정보가 부족합니다")
 - chapter: 가장 먼저 읽을 만한 목차 항목 하나 (목차에 있는 그대로, 없으면 빈 문자열)
+- bookType: "intro"(개념·원리·기초를 쉽게 설명하는 입문서, 이론서 포함), "practice"(방법·사례·연습·체크리스트처럼 바로 적용하는 실전서), "both"(두 성격을 모두 충분히 가짐)
 근거가 없으면 false.
 
 ${chunk.map((c, k) => `[${off + k}] ${c.title}\n소개: ${introOf(c).slice(0, 160)}\n목차: ${(tocOf(c) || '(정보 없음)').slice(0, 300)}`).join('\n\n')}`;
@@ -495,8 +545,9 @@ ${chunk.map((c, k) => `[${off + k}] ${c.title}\n소개: ${introOf(c).slice(0, 16
             practiceFit: { type: 'BOOLEAN' },
             reason: { type: 'STRING' },
             chapter: { type: 'STRING' },
+            bookType: { type: 'STRING', enum: ['intro', 'practice', 'both'] },
           },
-          required: ['i', 'facets', 'levelFit', 'readerFit', 'practiceFit', 'reason', 'chapter'],
+          required: ['i', 'facets', 'levelFit', 'readerFit', 'practiceFit', 'reason', 'chapter', 'bookType'],
         },
       },
     },

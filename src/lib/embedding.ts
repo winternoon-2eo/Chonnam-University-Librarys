@@ -1,7 +1,8 @@
 /**
  * 의미 검색용 임베딩 (서버에서 직접 계산, 외부 API 한도 없음)
  * - 모델: Xenova/multilingual-e5-small (양자화 q8, 한국어 포함 다국어)
- * - 처음 실행 시 모델 파일을 .cache/models 에 내려받고, 이후 서버 메모리에 올려 둠
+ * - 처음 실행 시 모델 파일을 .cache/models (Vercel은 /tmp/models) 에 내려받고, 이후 서버 메모리에 올려 둠
+ * - 모델을 못 불러오면 need-search 쪽에서 단어 일치 점수만으로 계속 진행
  * - e5 규칙: 검색어는 "query: ", 문서는 "passage: " 접두어
  */
 import path from 'node:path';
@@ -14,7 +15,8 @@ async function getExtractor(): Promise<Extractor> {
   if (!g.__vibelibExtractor) {
     g.__vibelibExtractor = (async () => {
       const T = await import('@huggingface/transformers');
-      T.env.cacheDir = path.join(process.cwd(), '.cache', 'models');
+      // Vercel 같은 서버리스 환경은 /tmp 만 쓸 수 있음 → 처음 실행할 때 /tmp 로 모델을 내려받음
+      T.env.cacheDir = process.env.VERCEL ? '/tmp/models' : path.join(process.cwd(), '.cache', 'models');
       return (await T.pipeline('feature-extraction', 'Xenova/multilingual-e5-small', { dtype: 'q8' })) as unknown as Extractor;
     })();
     // 실패하면 다음 요청에서 다시 시도

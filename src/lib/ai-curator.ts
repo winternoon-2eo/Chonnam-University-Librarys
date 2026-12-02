@@ -34,6 +34,8 @@ export interface CuratedBookItem {
     recommendReason: string;
     targetChapter: string;
     badge: string;
+    /** 입문용 / 실전용 / 둘 다 (필요 문장 검색의 AI 확인에서 판정) */
+    bookType?: 'intro' | 'practice' | 'both';
     targetAudience?: string;
     cautionAudience?: string;
     difficulty?: string;
