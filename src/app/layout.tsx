@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import './globals.css';
 import { ThemeProvider } from '@/components/theme-provider';
 import { Navbar } from '@/components/navbar';
+import { creditLine, creditRoleLine } from '@/lib/credits';
 
 export const metadata: Metadata = {
   title: 'VibeLib - 전남대학교 도서관 AI 스마트 큐레이터',
@@ -47,6 +48,11 @@ export default function RootLayout({
               <p className="text-[10px] text-muted-foreground/60">
                 ※ 일부 제휴 도서 링크를 통한 구매 시 소정의 수수료를 제공받을 수 있으며, 이는 VibeLib의 서버 유지 및 LLM API 비용으로 전액 환원됩니다.
               </p>
+              {/* 만든 이 (수업 결과물 제출 안내에 따름) */}
+              <div className="mx-auto mt-4 max-w-xl space-y-1 rounded-lg border border-border/60 bg-background/60 px-4 py-3 text-[11px] text-foreground/80">
+                <p className="font-semibold">{creditLine()}</p>
+                <p>{creditRoleLine()}</p>
+              </div>
             </div>
           </footer>
         </ThemeProvider>

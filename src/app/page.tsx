@@ -9,6 +9,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import { CuratedBookItem } from '@/lib/ai-curator';
 import { CampusType } from '@/lib/cnu-library';
+import { creditLine, creditRoleLine } from '@/lib/credits';
 import { Sparkles, Library, AlertCircle, RefreshCw, Loader2 } from 'lucide-react';
 
 interface SearchMeta {
@@ -72,6 +73,21 @@ export default function HomePage() {
     const c = targetCampus ?? campus;
     if (!q) return;
     const seq = ++searchSeq.current;
+
+    // "누가 만들었어?" → 책 검색 없이 만든 이 정보를 안내
+    if (/누가\s*만들|만든\s*(사람|이)|제작자|개발자\s*누구/.test(q)) {
+      setErrorMessage(null);
+      setFirstBooks([]);
+      setFullBooks([]);
+      setFullError(false);
+      setIsLoading(false);
+      setTab('all');
+      setMeta({
+        query: q, campus: c, specificity: '', facets: [], reader: '', aiChecked: 0, inputType: 'about',
+        notice: { level: 'info', title: creditLine(), body: creditRoleLine() },
+      });
+      return;
+    }
 
     setIsLoading(true);
     setErrorMessage(null);
@@ -262,7 +278,7 @@ export default function HomePage() {
         )}
 
         {/* 결과 없음 */}
-        {!isLoading && !errorMessage && meta && allBooks.length === 0 && !(meta.inputType === 'nonsense' || meta.inputType === 'blocked') && (
+        {!isLoading && !errorMessage && meta && allBooks.length === 0 && !(meta.inputType === 'nonsense' || meta.inputType === 'blocked' || meta.inputType === 'about') && (
           <div className="my-12 rounded-2xl border border-dashed border-border/80 p-8 text-center">
             <Library className="mx-auto h-10 w-10 text-muted-foreground/60" />
             <h3 className="mt-3 text-base font-semibold text-foreground">전남대 도서관에서 맞는 책을 찾지 못했습니다</h3>
